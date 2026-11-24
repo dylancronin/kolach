@@ -1,9 +1,12 @@
 """Unit tests for the method wrappers (KOfam, eggNOG, DeepKOALA) without external tools."""
 import argparse
+import csv
 import gzip
 import io
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -124,34 +127,102 @@ class TestKofamParsing(unittest.TestCase):
         self.assertEqual(set(profiles), {"K00001"})
         self.assertEqual(profiles["K00001"]["threshold"], 100.5)
 
-    def test_annotate_checks_hmmsearch_and_builds_command(self):
+    def make_kofam_db(self):
+        """Two small real profiles (K00001, K00002) and proteins that hit them to varying degrees."""
+        from pyhmmer.easel import Alphabet, TextMSA, TextSequence
+        from pyhmmer.plan7 import Background, Builder
+
+        amino = Alphabet.amino()
+        families = {
+            "K00001": ["MKVLAAGIVGLLLAAPAQAEEKSWTDLAKRLGIPVEEL", "MKVLAAGIVGALLAAPAHAEEKSWTDLAKRLGLPVEEL",
+                       "MKILAAGLVGLLLSAPAQAEDKSWTELAKRIGIPVDEL"],
+            "K00002": ["GSHMTRYDLPEWVKKAIEEGRFNTQEHFLAQ", "GSHMTRYELPEWVRKAIEEGRFNTEEHFLSQ",
+                       "GAHMTKYDLPEWVKKALEEGKFNTQEHFLAQ"],
+        }
         db = self.dir / "db" / "kofam"
         db.mkdir(parents=True)
-        (db / "ko_list").write_text("knum\tthreshold\tscore_type\tdefinition\nK00001\t100\tfull\tone\n")
+        with open(db / "profiles.hmm", "wb") as handle:
+            for name, members in families.items():
+                msa = TextMSA(name=name.encode(), sequences=[
+                    TextSequence(name=f"s{i}".encode(), sequence=seq) for i, seq in enumerate(members)])
+                hmm, _, _ = Builder(amino).build_msa(msa.digitize(amino), Background(amino))
+                hmm.write(handle)
+        (db / "ko_list").write_text("knum\tthreshold\tscore_type\tdefinition\n"
+                                    "K00001\t40\tfull\tone\nK00002\t30\tdomain\ttwo\n")
         fasta = self.dir / "p.faa"
-        fasta.write_text(">g1\nMK\n>g2\nMK\n")
-        args = argparse.Namespace(database_dir=str(self.dir / "db"), protein_fasta=str(fasta), threads=2)
+        fasta.write_text(
+            ">g1 strong K00001\nMKVLAAGIVGLLLAAPAQAEEKSWTDLAKRLGIPVEEL\n"
+            ">g2 weaker K00001\nMKVLSAGIVGALLTAPAQSEEKAWTDLSKRLGIPVQEL\n"
+            ">g3 K00002\nGSHMTRYDLPEWVKKAIEEGRFNTQEHFLAQ\n"
+            ">g4 unrelated\nWWWWPPPPCCCCHHHHWWWWPPPPCCCCHHHH\n"
+            ">g5 both\nMKVLAAGIVGLLLAAPAQAEEKSWTDLAKRLGIPVEELGSHMTRYDLPEWVKKAIEEGRFNTQEHFLAQ\n")
+        return db, fasta
 
-        with mock.patch("shutil.which", return_value=None):
-            with self.assertRaisesRegex(FileNotFoundError, "hmmsearch"):
-                kofam.annotate(args, io.StringIO())
+    def test_check_dependencies_requires_pyhmmer(self):
+        with mock.patch.dict("sys.modules", {"pyhmmer": None}):
+            with self.assertRaisesRegex(ImportError, "pyhmmer"):
+                kofam.check_dependencies()
 
-        calls = []
-
-        def fake_run(cmd, check):
-            calls.append(cmd)
-            Path(cmd[cmd.index("--tblout") + 1]).write_text(
-                "g1 - K00001 - 1e-30 150.0 0.0 1e-30 150.0 0.0 1 1 1 1 1 1 1 1 d\n")
-
-        out = io.StringIO()
-        with mock.patch("shutil.which", return_value="/usr/bin/hmmsearch"), \
-                mock.patch("subprocess.run", fake_run):
+    def test_annotate_with_pyhmmer_is_thread_independent(self):
+        db, fasta = self.make_kofam_db()
+        outputs = []
+        for threads in (1, 3):
+            args = argparse.Namespace(database_dir=str(db.parent), protein_fasta=str(fasta), threads=threads)
+            out = io.StringIO()
             kofam.annotate(args, out)
-        cmd = calls[0]
-        self.assertEqual(cmd[:7], ["hmmsearch", "--cpu", "2", "--noali", "-o", os.devnull, "--tblout"])
-        self.assertEqual(cmd[8:12], ["-Z", "2", "--domZ", "2"])
-        self.assertIn("g1\tK00001\tthreshold\tfull\t100.0\t150.0", out.getvalue())
+            outputs.append(out.getvalue())
+        self.assertEqual(outputs[0], outputs[1])
+        rows = list(csv.DictReader(io.StringIO(outputs[0]), delimiter="\t"))
+        self.assertEqual(list(rows[0]), kofam.FIELDS)
+        calls = {(row["gene_id"], row["ko"]) for row in rows}
+        self.assertTrue({("g1", "K00001"), ("g3", "K00002"), ("g5", "K00001"), ("g5", "K00002")} <= calls)
+        self.assertNotIn("g4", {gene for gene, _ in calls})
 
+    def test_search_hits_match_tblout_values(self):
+        db, fasta = self.make_kofam_db()
+        hits = list(kofam.search_hits(db / "profiles.hmm", fasta, 5))
+        self.assertEqual([hit["ko"] for hit in hits], sorted(hit["ko"] for hit in hits))  # profile order
+        for hit in hits:
+            # Rounded as the tblout prints them.
+            self.assertEqual(hit["bit_score"], float(f"{hit['bit_score']:.1f}"))
+            self.assertEqual(hit["e_value"], float(f"{hit['e_value']:.2g}"))
+        relaxed = list(kofam.search_hits(db / "profiles.hmm", fasta, 5, no_prefiltering=True))
+        self.assertGreaterEqual(len(relaxed), len(hits))
+
+    def test_search_hits_equal_hmmer_tblout_writer(self):
+        """HMMER's own --tblout writer (through pyhmmer) is the reference; runs without the CLI."""
+        import pyhmmer
+        from pyhmmer.easel import Alphabet, SequenceFile
+        from pyhmmer.plan7 import HMMFile
+
+        db, fasta = self.make_kofam_db()
+        with SequenceFile(str(fasta), format="fasta", digital=True, alphabet=Alphabet.amino()) as handle:
+            sequences = handle.read_block()
+        for relaxed in (False, True):
+            with self.subTest(no_prefiltering=relaxed):
+                options = {"Z": 5, "domZ": 5, **({"T": -20, "domT": -20} if relaxed else {})}
+                buffer = io.BytesIO()
+                with HMMFile(str(db / "profiles.hmm")) as hmms:
+                    for index, hits in enumerate(pyhmmer.hmmsearch(hmms, sequences, cpus=1, **options)):
+                        hits.write(buffer, format="targets", header=index == 0)
+                table = self.dir / "writer.tbl"
+                table.write_bytes(buffer.getvalue())
+                reference = list(kofam.parse_hits(table))
+                self.assertTrue(reference)
+                self.assertEqual(list(kofam.search_hits(db / "profiles.hmm", fasta, 5, threads=2,
+                                                        no_prefiltering=relaxed)), reference)
+
+    @unittest.skipUnless(shutil.which("hmmsearch"), "HMMER hmmsearch not installed")
+    def test_search_hits_equal_hmmsearch_tblout(self):
+        db, fasta = self.make_kofam_db()
+        for extra, relaxed in (([], False), (["-T", "-20", "--domT", "-20"], True)):
+            with self.subTest(no_prefiltering=relaxed):
+                table = self.dir / "hits.tbl"
+                subprocess.run(["hmmsearch", "--cpu", "1", "--noali", "-o", os.devnull, "--tblout", str(table),
+                                "-Z", "5", "--domZ", "5", *extra, str(db / "profiles.hmm"), str(fasta)], check=True)
+                self.assertEqual(list(kofam.search_hits(db / "profiles.hmm", fasta, 5, threads=2,
+                                                        no_prefiltering=relaxed)),
+                                 list(kofam.parse_hits(table)))
 
 class TestEggnog(unittest.TestCase):
     def test_optional(self):

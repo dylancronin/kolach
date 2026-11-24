@@ -10,6 +10,7 @@ dependencies:
   - git
   - diamond
   - mmseqs2
+  # HMMER CLI for GraftM; the KOfam search uses pyhmmer (pulled in by `-e .`).
   - hmmer
   - prodigal
   - dbcan=5.2.9

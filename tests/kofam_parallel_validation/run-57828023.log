@@ -1,0 +1,4 @@
+incubation: 659 s; rows 3897 vs reference 3897
+incubation: IDENTICAL to reference
+anvio_matched: 394 s; rows 1577 vs reference 1577
+anvio_matched: IDENTICAL to reference

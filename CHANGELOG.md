@@ -4,6 +4,13 @@
 
 ### Changed
 
+- The KOfam search runs HMMER 3.4 through pyhmmer (`pyhmmer==0.11.0`, as
+  dbCAN pins) instead of an `hmmsearch` subprocess. Profiles are shared across
+  `--threads` cores, so a genome's search is about 3x faster (19.7 to 6.6 min
+  on 8 CPUs); output is byte-identical (`tests/kofam_pyhmmer_benchmark/`).
+- `annotate --databases` defaults to every annotation database already
+  downloaded in `--database-dir`.
+- Every CLI option has a single-letter short flag.
 - `annotate --add-specialisations` now computes marker refinements (GraftM)
   and CAZy substrates (dbCAN) itself. `--markers`, `--cazy-product` and
   `specialise --product` were removed from the CLI; the Python API keeps the
@@ -16,6 +23,8 @@
 
 ### Added
 
+- `annotate --genome-fasta` predicts genes with pprodigal (`-p meta`) before
+  annotation.
 - GraftM marker refinement (`methods/graftm.py`): proteins are placed only
   when the package's KO is their accepted or alternative KO; placements are
   interpreted by an exact lookup of every package clade. `kolach download
