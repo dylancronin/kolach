@@ -1,0 +1,17 @@
+text cpus=8: 234027 hits, 3897 rows, search 432 s
+incubation_text: peak RSS 3096264 KB
+incubation_text: wall 432 s
+incubation_text: IDENTICAL to reference
+text cpus=8: 70411 hits, 1577 rows, search 216 s
+anvio_matched_text: peak RSS 1666516 KB
+anvio_matched_text: wall 216 s
+anvio_matched_text: IDENTICAL to reference
+hmmpress: 156 s; 14G (includes the 7.3 GB symlink target)
+1.1G	pressed/profiles.hmm.h3f
+0	pressed/profiles.hmm.h3i
+2.9G	pressed/profiles.hmm.h3m
+3.4G	pressed/profiles.hmm.h3p
+pressed cpus=8: 234027 hits, 3897 rows, search 398 s
+incubation_pressed: peak RSS 3286288 KB
+incubation_pressed: wall 399 s
+incubation_pressed: IDENTICAL to reference

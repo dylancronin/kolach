@@ -129,13 +129,14 @@ class TestWorkflowConfig(unittest.TestCase):
         self.assertFalse(seen["path"].exists())
 
     def test_annotate_preflight_stops_before_workflow(self):
-        with mock.patch("shutil.which", return_value=None), \
+        # The KOfam search runs through pyhmmer, so its preflight is an import check.
+        with mock.patch.dict("sys.modules", {"pyhmmer": None}), \
                 mock.patch.object(cli, "run_workflow") as run, \
                 contextlib.redirect_stderr(io.StringIO()) as err, \
                 self.assertRaises(SystemExit) as exit_:
             cli.main(["annotate", "--protein-fasta", "p.faa", "--database-dir", "db", "--databases", "kofam"])
         self.assertEqual(exit_.exception.code, 1)
-        self.assertIn("hmmsearch", err.getvalue())
+        self.assertIn("pyhmmer", err.getvalue())
         run.assert_not_called()
 
     def test_annotate_rejects_duplicate_fasta_ids_before_workflow(self):
