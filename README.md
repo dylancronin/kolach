@@ -158,6 +158,45 @@ Notes:
 - Slurm usually stops the controller before Snakemake removes its lock, so the re-run fails with `LockException`. First check that no controller is still running for that directory (`squeue -u $USER`), and `scancel` any leftover kolach jobs. Then remove the stale lock with `rm -r .snakemake/locks` in the run directory and re-run; it resumes from finished outputs.
 - The Slurm executor needs `snakemake-executor-plugin-slurm`, which is included in `environment.yaml`.
 
+### 5. Comparing Groups of Genomes
+
+`kolach compare` tests which features are present more often in some groups of genomes than in others. It is a Python port of anvi'o's [`anvi-compute-functional-enrichment-across-genomes`](https://anvio.org/help/main/programs/anvi-compute-functional-enrichment-across-genomes/) and uses the same statistics. If you use it, please cite Shaiber, Willis et al. (2020), *Genome Biology* 21:292, [doi:10.1186/s13059-020-02195-w](https://doi.org/10.1186/s13059-020-02195-w).
+
+```bash
+kolach compare \
+    --annotation-table kolach_output/kolach_annotations.tsv \
+    --gene-genome-map gene_genome_map.tsv \
+    --groups groups.tsv \
+    --features ko pathway cazy specialisation \
+    --database-dir /path/to/databases \
+    --metabolic-pathways-table kolach_output/kolach_metabolic_pathways.tsv \
+    --output-dir kolach_compare
+```
+
+Inputs:
+- `--annotation-table`: one `kolach_annotations.tsv` that covers every genome, for example from a single `annotate` run on all proteins.
+- `--gene-genome-map` (TSV with `gene_id` and `genome` columns) or `--genome-column` (a column of the annotation table; default `genome`) assigns genes to genomes.
+- `--groups`: an anvi'o groups-txt file: a TSV with a header row, genome names in the first column (any header, e.g. `item`), and a `group` column. At least two groups are required. Genomes without a group are not compared, but, as in anvi'o, a feature found only in them is still reported with no presence in any group (score 0, p-value 1), and it counts towards the q-values. With `--include-ungrouped`, those genomes are compared as an extra group named `UNGROUPED`. This option is kolach's own: anvi'o's `--include-ungrouped` has no effect in its across-genomes program.
+- `--features` (default `ko`):
+  - `ko`: KOs in `--ko-column` (default `accepted_ko`).
+  - `pathway`: KEGG pathway maps (`[PATH:...]` entries of `ko00001.json`; BRITE groups are not counted). A genome has a pathway if at least one of its KOs is in it, so this shows which pathways a group has any genes for, not which ones are complete. Needs `--database-dir`; `ko00001.json` is downloaded there if missing.
+  - `cazy`: dbCAN HMM families and subfamilies in `dbcan_id` (needs an annotation run with dbCAN).
+  - `specialisation`: pathways with `called = True` in `kolach_metabolic_pathways.tsv` from `annotate --add-specialisations` or `specialise`.
+- `--qlambda`: maximum lambda for q-value estimation, in [0.05, 1) (see below).
+
+For each feature type, kolach writes to `--output-dir`:
+- `kolach_compare_<feature>_occurrence.tsv`: `feature`, `description`, `associated_groups`, then `p_<group>` (fraction of the group's genomes that have the feature) and `N_<group>` (number of genomes in the group) for each group.
+- `kolach_compare_<feature>_enrichment.tsv`: the same rows with `enrichment_score`, `unadjusted_p_value` and `adjusted_q_value`, sorted by `enrichment_score` (highest first).
+- `kolach_compare_metadata.json`: groups, excluded genomes, input checksums, and the q-value settings used for each feature type.
+
+Features are identified by their ID (KO, pathway map, CAZy family). anvi'o's across-genomes program groups functions by their name instead, so KOs that share a definition become one row there.
+
+Statistics (as in anvi'o's `anvi-script-enrichment-stats`):
+- Each feature is tested with the Rao score test of a binomial GLM (`present ~ group`). With a single group factor, the statistic equals Pearson's chi-square for the group × present/absent table, with (number of groups − 1) degrees of freedom. A feature that is in all genomes, or in none, gets score 0 and p-value 1.
+- p-values are converted to Storey q-values (R `qvalue`, smoother estimate of pi0 with 3 degrees of freedom), separately for each feature type. The lambdas run from 0.05 to `--qlambda` (default: the smaller of 0.95 and the largest p-value) in steps of 0.05. If pi0 cannot be estimated, lambda 0.2 alone is tried; if that also fails, q-values are `NA`. If the largest p-value is below 0.05, the command stops and asks for `--qlambda`.
+- `associated_groups` lists the groups in which the feature's frequency is higher than across all compared genomes (anvi'o's `get_enriched_groups`; `-` if none). anvi'o's across-genomes program instead lists every group in which the feature occurs.
+- kolach computes the score statistic exactly. R's `glm` stops iterating at a tolerance of 1e-8, so anvi'o's scores can differ from kolach's by a few 1e-4 (relative), and very small p-values by up to about 1e-2 (relative). With a tighter tolerance, R gives kolach's values. Rows with equal scores are ordered by feature ID. `tests/compare_validation/` compares the two implementations.
+
 ---
 
 ## Consensus & Integration Workflow

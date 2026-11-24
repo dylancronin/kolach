@@ -11,6 +11,7 @@ dependencies = [
     "dbcan==5.2.9",
     "numpy",
     "pandas>=2.0.0",
+    "scipy>=1.10",
     "tqdm>=4.60.0",
 ]
 
