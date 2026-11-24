@@ -1,0 +1,354 @@
+"""Tests for kolach.compare (functional enrichment across groups of genomes)."""
+import contextlib
+import csv
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+from scipy.stats import chi2_contingency
+
+from kolach import cli
+from kolach.compare import (
+    UNGROUPED, assign_groups, compare_groups, kegg_pathways, occurrence_rows, r_seq, rao_score_test,
+    read_genome_features, read_groups, smoothing_spline_df, storey_qvalues,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "compare_qvalue_reference.json"
+HIERARCHY = {"name": "ko00001", "children": [
+    {"name": "09100 Metabolism", "children": [
+        {"name": "09101 Carbohydrate metabolism", "children": [
+            {"name": "00010 Glycolysis / Gluconeogenesis [PATH:ko00010]", "children": [
+                {"name": "K00844  HK, glk; hexokinase [EC:2.7.1.1]"},
+                {"name": "K00001  adh; alcohol dehydrogenase [EC:1.1.1.1]"}]},
+            {"name": "00020 Citrate cycle (TCA cycle) [PATH:ko00020]", "children": [
+                {"name": "K00001  adh; alcohol dehydrogenase [EC:1.1.1.1]"}]}]}]},
+    {"name": "09180 Brite Hierarchies", "children": [
+        {"name": "09183 Protein families", "children": [
+            {"name": "02000 Transporters [BR:ko02000]", "children": [
+                {"name": "K05559  mnhA; antiporter subunit A"}]}]}]},
+]}
+
+
+def write_tsv(path, columns, rows):
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(columns)
+        writer.writerows(rows)
+    return path
+
+
+def read_tsv(path):
+    with open(path, encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+class TestStatistics(unittest.TestCase):
+    def test_rao_score_is_pearson_chi_square(self):
+        for present, totals in [([3, 0], [3, 3]), ([5, 2, 9], [10, 8, 12]), ([1, 4], [6, 5]),
+                                ([0, 1, 3, 3], [3, 3, 4, 3])]:
+            table = np.array([present, np.subtract(totals, present)]).T
+            statistic, pvalue, _, _ = chi2_contingency(table, correction=False)
+            score, p = rao_score_test(present, totals)
+            self.assertAlmostEqual(score, statistic, places=10)
+            self.assertAlmostEqual(p, pvalue, places=12)
+
+    def test_constant_presence_has_no_signal(self):
+        self.assertEqual(rao_score_test([3, 4], [3, 4]), (0.0, 1.0))
+        self.assertEqual(rao_score_test([0, 0, 0], [3, 4, 2]), (0.0, 1.0))
+        self.assertEqual(rao_score_test([1, 2], [3, 6])[0], 0.0)
+
+    def test_rao_rejects_bad_counts(self):
+        for present, totals in [([4, 0], [3, 3]), ([1], [3]), ([1, 0], [3, 0])]:
+            with self.assertRaises(ValueError):
+                rao_score_test(present, totals)
+
+    def test_r_seq_matches_r_including_final_clamp(self):
+        lambdas = r_seq(0.05, 0.95, 0.05)
+        self.assertEqual(len(lambdas), 19)
+        self.assertEqual(lambdas[-1], 0.95)
+        self.assertEqual(r_seq(0.05, 0.07, 0.05), [0.05])
+        self.assertEqual(len(r_seq(0.05, 0.15, 0.05)), 3)
+
+    def test_smoothing_spline_has_requested_degrees_of_freedom(self):
+        x = np.linspace(0.05, 0.95, 19)
+        line = 2 * x + 1
+        np.testing.assert_allclose(smoothing_spline_df(x, line), line, atol=1e-9)
+        y = np.sin(6 * x)
+        fitted = smoothing_spline_df(x, y)
+        self.assertLess(np.sum((fitted - y) ** 2), np.sum((np.polyval(np.polyfit(x, y, 1), x) - y) ** 2))
+
+    def test_qvalues_match_r_reference(self):
+        cases = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
+        expected_methods = {"smoother": "smoother", "smoother_qlambda": "smoother", "smoother_short": "smoother",
+                            "ties": "smoother", "single_lambda": "single_lambda",
+                            "qlambda_above_max_p": "fallback_lambda_0.2",
+                            "fallback_lambda_0.2": "fallback_lambda_0.2",
+                            "unavailable": "unavailable", "unavailable_three_lambdas": "unavailable"}
+        self.assertEqual(set(cases), set(expected_methods))
+        for name, case in cases.items():
+            with self.subTest(name):
+                ours = storey_qvalues(case["p"], case["qlambda"])
+                self.assertEqual(ours["method"], expected_methods[name])
+                if case["pi0"] is None:
+                    self.assertIsNone(ours["qvalues"])
+                    continue
+                self.assertAlmostEqual(ours["pi0"], case["pi0"], delta=1e-4)
+                np.testing.assert_allclose(ours["qvalues"], case["q"], rtol=1e-4, atol=1e-12)
+
+    def test_tied_pvalues_get_equal_qvalues(self):
+        p = [0.01, 0.01, 0.5, 0.5, 0.9, 0.2, 0.2, 0.7]
+        q = storey_qvalues(p)["qvalues"]
+        self.assertEqual(q[0], q[1])
+        self.assertEqual(q[2], q[3])
+        self.assertEqual(q[5], q[6])
+
+    def test_small_maximum_lambda_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "--qlambda"):
+            storey_qvalues([0.001, 0.02, 0.03])
+
+
+class TestInputs(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.temp.name)
+        self.columns = ["gene_id", "genome", "accepted_ko", "definition", "dbcan_id"]
+        self.rows = [
+            ["g1", "A1", "K00844", "hexokinase", "GH13_9;CBM48"],
+            ["g2", "A1", "K00001", "alcohol dehydrogenase", "-"],
+            ["g3", "A2", "K00844", "-", "GH13_9"],
+            ["g4", "B1", "-", "-", "-"],
+            ["g5", "B2", "K00001", "alcohol dehydrogenase", "GT2"],
+            ["g6", "C1", "K05559", "antiporter", "-"],
+        ]
+        self.table = write_tsv(self.tmp / "annotations.tsv", self.columns, self.rows)
+        self.groups = write_tsv(self.tmp / "groups.tsv", ["item", "group"],
+                                [["A1", "a"], ["A2", "a"], ["B1", "b"], ["B2", "b"]])
+        (self.tmp / "ko00001.json").write_text(json.dumps(HIERARCHY), encoding="utf-8")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_read_groups_accepts_anvio_and_genome_headers(self):
+        self.assertEqual(read_groups(self.groups)["B2"], "b")
+        other = write_tsv(self.tmp / "g2.tsv", ["genome_name", "notes", "group"], [["A1", "n", "x"]])
+        self.assertEqual(read_groups(other), {"A1": "x"})  # first column, any header, as in anvi'o
+        for columns, rows in [(["group", "item"], [["x", "A1"]]), (["item", "label"], [["A1", "x"]]),
+                              (["item", "group"], [["A1", "x"], ["A1", "y"]]), (["item", "group"], [["A1", ""]])]:
+            with self.assertRaises(ValueError):
+                read_groups(write_tsv(self.tmp / "bad.tsv", columns, rows))
+
+    def test_features_per_genome(self):
+        features = read_genome_features(self.table, ("ko", "pathway", "cazy"), database_dir=self.tmp)
+        self.assertEqual(features["ko"]["A1"], {"K00844": "hexokinase", "K00001": "alcohol dehydrogenase"})
+        self.assertEqual(features["ko"]["A2"], {"K00844": "-"})
+        self.assertEqual(features["ko"]["B1"], {})
+        self.assertEqual(set(features["pathway"]["A1"]), {"ko00010", "ko00020"})
+        self.assertEqual(features["pathway"]["A2"], {"ko00010": "Glycolysis / Gluconeogenesis"})
+        self.assertEqual(features["pathway"]["C1"], {})  # BRITE groups are not pathways
+        self.assertEqual(set(features["cazy"]["A1"]), {"GH13_9", "CBM48"})
+
+    def test_kegg_pathways_keeps_only_pathway_maps(self):
+        mapping = kegg_pathways(self.tmp / "ko00001.json")
+        self.assertEqual(mapping["K00001"], {"ko00010": "Glycolysis / Gluconeogenesis",
+                                             "ko00020": "Citrate cycle (TCA cycle)"})
+        self.assertNotIn("K05559", mapping)
+
+    def test_gene_genome_map(self):
+        table = write_tsv(self.tmp / "nogenome.tsv", ["gene_id", "accepted_ko"], [["g1", "K00844"], ["g2", "-"]])
+        genome_map = write_tsv(self.tmp / "map.tsv", ["gene_id", "genome"], [["g1", "X"], ["g2", "Y"]])
+        features = read_genome_features(table, gene_genome_map=genome_map)
+        self.assertEqual(features["ko"], {"X": {"K00844": "-"}, "Y": {}})
+        with self.assertRaisesRegex(ValueError, "genome"):
+            read_genome_features(table)
+        duplicate = write_tsv(self.tmp / "dup.tsv", ["gene_id", "genome"], [["g1", "X"], ["g1", "Y"], ["g2", "Y"]])
+        with self.assertRaisesRegex(ValueError, "'g1' is listed more than once"):
+            read_genome_features(table, gene_genome_map=duplicate)
+        column = write_tsv(self.tmp / "column.tsv", ["gene_id", "bin", "accepted_ko"], [["g1", "X", "K00844"]])
+        self.assertEqual(read_genome_features(column, genome_column="bin")["ko"], {"X": {"K00844": "-"}})
+        partial = write_tsv(self.tmp / "partial.tsv", ["gene_id", "genome"], [["g1", "X"]])
+        with self.assertRaisesRegex(ValueError, "Missing gene or genome"):
+            read_genome_features(table, gene_genome_map=partial)
+
+    def test_input_errors(self):
+        with self.assertRaisesRegex(ValueError, "dbcan_id"):
+            read_genome_features(write_tsv(self.tmp / "t.tsv", ["gene_id", "genome", "accepted_ko"],
+                                           [["g1", "A", "K00001"]]), ("cazy",))
+        with self.assertRaisesRegex(ValueError, "single KO"):
+            read_genome_features(write_tsv(self.tmp / "t.tsv", ["gene_id", "genome", "accepted_ko"],
+                                           [["g1", "A", "K00001,K00002"]]))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            read_genome_features(write_tsv(self.tmp / "t.tsv", ["gene_id", "genome", "accepted_ko"],
+                                           [["g1", "A", "K00001"], ["g1", "A", "-"]]))
+        with self.assertRaisesRegex(ValueError, "Unknown feature"):
+            read_genome_features(self.table, ("module",))
+
+    def test_specialisation_features(self):
+        pathways = write_tsv(self.tmp / "pathways.tsv", ["genome", "pathway", "called"], [
+            [genome, pathway, called] for genome in ("A1", "A2", "B1", "B2", "C1")
+            for pathway, called in (("p1", "True" if genome.startswith("A") else "False"), ("p2", "True"))])
+        features = read_genome_features(self.table, ("specialisation",), metabolic_pathways=pathways)
+        self.assertEqual(set(features["specialisation"]["A1"]), {"p1", "p2"})
+        self.assertEqual(set(features["specialisation"]["B1"]), {"p2"})
+        partial = write_tsv(self.tmp / "partial.tsv", ["genome", "pathway", "called"], [["A1", "p1", "True"]])
+        with self.assertRaisesRegex(ValueError, "no rows"):
+            read_genome_features(self.table, ("specialisation",), metabolic_pathways=partial)
+
+    def test_assign_groups(self):
+        genomes = ["A1", "A2", "B1", "B2", "C1"]
+        groups = read_groups(self.groups)
+        assigned, ungrouped = assign_groups(genomes, groups)
+        self.assertEqual(ungrouped, ["C1"])
+        self.assertNotIn("C1", assigned)
+        assigned, _ = assign_groups(genomes, groups, include_ungrouped=True)
+        self.assertEqual(assigned["C1"], UNGROUPED)
+        with self.assertRaisesRegex(ValueError, "not in the annotation table"):
+            assign_groups(["A1", "B1"], groups)
+        with self.assertRaisesRegex(ValueError, "two groups"):
+            assign_groups(["A1", "A2"], {"A1": "a", "A2": "a"})
+        self.assertEqual(assign_groups(["A1", "C1"], {"A1": "a"}, include_ungrouped=True)[0],
+                         {"A1": "a", "C1": UNGROUPED})
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            assign_groups(["A1", "B1", "C1"], {"A1": "a", "B1": UNGROUPED}, include_ungrouped=True)
+
+    def test_occurrence_rows(self):
+        features = read_genome_features(self.table)["ko"]
+        assigned, _ = assign_groups(list(features), read_groups(self.groups))
+        groups, rows = occurrence_rows(features, assigned)
+        self.assertEqual(groups, ["a", "b"])
+        by_feature = {row["feature"]: row for row in rows}
+        # Only in the excluded genome: kept with zero counts, as anvi'o does.
+        self.assertEqual((by_feature["K05559"]["p_a"], by_feature["K05559"]["p_b"]), (0.0, 0.0))
+        self.assertEqual(by_feature["K05559"]["associated_groups"], "-")
+        self.assertEqual(by_feature["K00844"]["p_a"], 1.0)
+        self.assertEqual(by_feature["K00844"]["p_b"], 0.0)
+        self.assertEqual(by_feature["K00844"]["N_b"], 2)
+        self.assertEqual(by_feature["K00844"]["description"], "hexokinase")
+        self.assertEqual(by_feature["K00844"]["associated_groups"], "a")
+        self.assertEqual(by_feature["K00001"]["associated_groups"], "-")
+
+
+class TestCompareCommand(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.temp.name)
+        rng = np.random.default_rng(0)
+        rows, groups = [], []
+        for index in range(20):
+            genome, group = f"G{index}", "x" if index < 10 else "y"
+            groups.append([genome, group])
+            for feature in range(30):
+                rate = 0.9 if (feature < 5 and group == "x") else 0.1 if feature < 5 else 0.5
+                if rng.random() < rate:
+                    rows.append([f"{genome}_{feature}", genome, f"K{feature + 1:05d}", f"def{feature}"])
+        self.table = write_tsv(self.tmp / "annotations.tsv", ["gene_id", "genome", "accepted_ko", "definition"],
+                               rows)
+        self.groups = write_tsv(self.tmp / "groups.tsv", ["item", "group"], groups)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_cli(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                cli.main(list(argv))
+            except SystemExit as exit_:
+                return exit_.code, err.getvalue()
+        return 0, err.getvalue()
+
+    def test_end_to_end(self):
+        code, _ = self.run_cli("compare", "--annotation-table", str(self.table), "--groups", str(self.groups),
+                               "--output-dir", str(self.tmp / "out"))
+        self.assertEqual(code, 0)
+        rows = read_tsv(self.tmp / "out" / "kolach_compare_ko_enrichment.tsv")
+        self.assertEqual(list(rows[0])[:6], ["feature", "description", "enrichment_score", "unadjusted_p_value",
+                                             "adjusted_q_value", "associated_groups"])
+        scores = [float(row["enrichment_score"]) for row in rows]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        top = {row["feature"] for row in rows[:5]}
+        self.assertEqual(top, {f"K{i:05d}" for i in range(1, 6)})
+        self.assertTrue(all(row["associated_groups"] == "x" for row in rows[:5]))
+        occurrence = read_tsv(self.tmp / "out" / "kolach_compare_ko_occurrence.tsv")
+        self.assertEqual(list(occurrence[0]), ["feature", "description", "associated_groups",
+                                               "p_x", "N_x", "p_y", "N_y"])
+        metadata = json.loads((self.tmp / "out" / "kolach_compare_metadata.json").read_text())
+        self.assertEqual(metadata["groups"]["x"][0], "G0")
+        self.assertEqual(metadata["features"]["ko"]["features"], len(rows))
+        self.assertIn("sha256", metadata["inputs"]["annotations"])
+
+    def test_include_ungrouped_cli(self):
+        groups = write_tsv(self.tmp / "partial_groups.tsv", ["item", "group"],
+                           [[f"G{i}", "x"] for i in range(5)])
+        code, _ = self.run_cli("compare", "--annotation-table", str(self.table), "--groups", str(groups),
+                               "--output-dir", str(self.tmp / "out"), "--include-ungrouped")
+        self.assertEqual(code, 0)
+        metadata = json.loads((self.tmp / "out" / "kolach_compare_metadata.json").read_text())
+        self.assertEqual(len(metadata["groups"][UNGROUPED]), 15)
+        self.assertEqual(metadata["excluded_ungrouped_genomes"], [])
+        code, err = self.run_cli("compare", "--annotation-table", str(self.table), "--groups", str(groups),
+                                 "--output-dir", str(self.tmp / "out2"))
+        self.assertEqual(code, 1)
+        self.assertIn("two groups", err)
+
+    def test_output_preserves_quoted_descriptions(self):
+        descriptions = {
+            "K00001": "enzyme\twith a tab",
+            "K00002": "enzyme\nwith a newline",
+            "K00003": 'enzyme "with quotes"',
+            "K00004": "enzyme\r\nwith a Windows newline",
+            "K00005": "enzyme\rwith a carriage return",
+        }
+        annotations = read_tsv(self.table)
+        columns = list(annotations[0])
+        for row in annotations:
+            row["definition"] = descriptions.get(row["accepted_ko"], row["definition"])
+        with self.table.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, columns, delimiter="\t")
+            writer.writeheader()
+            writer.writerows(annotations)
+        paths = compare_groups(self.table, self.groups, self.tmp / "out", verbose=False)
+        for table in ("ko_occurrence", "ko_enrichment"):
+            with self.subTest(table=table):
+                rows = read_tsv(paths[table])
+                self.assertEqual(len(rows), 30)
+                self.assertTrue(all(None not in row and None not in row.values() for row in rows))
+                actual = {row["feature"]: row["description"] for row in rows}
+                for ko, description in descriptions.items():
+                    self.assertEqual(actual[ko], description)
+
+    def test_cli_requirements(self):
+        base = ["compare", "--annotation-table", str(self.table), "--groups", str(self.groups),
+                "--output-dir", str(self.tmp / "out")]
+        code, err = self.run_cli(*base, "--features", "pathway")
+        self.assertEqual(code, 2)
+        self.assertIn("--database-dir", err)
+        code, err = self.run_cli(*base, "--features", "specialisation")
+        self.assertIn("--metabolic-pathways-table", err)
+        code, err = self.run_cli(*base, "--qlambda", "0.01")
+        self.assertEqual(code, 2)
+        code, err = self.run_cli(*base, "--features", "cazy")
+        self.assertEqual(code, 1)
+        self.assertIn("dbcan_id", err)
+
+    def test_pathway_feature_uses_cached_hierarchy(self):
+        (self.tmp / "ko00001.json").write_text(json.dumps(HIERARCHY), encoding="utf-8")
+        with mock.patch("kolach.pathways.download_kegg_hierarchy") as download:
+            paths = compare_groups(self.table, self.groups, self.tmp / "out", features=("pathway",),
+                                   database_dir=self.tmp, qlambda=0.5, verbose=False)
+            download.assert_not_called()
+        rows = read_tsv(paths["pathway_enrichment"])
+        self.assertEqual({row["feature"] for row in rows}, {"ko00010", "ko00020"})
+
+    def test_single_feature_is_rejected(self):
+        table = write_tsv(self.tmp / "one.tsv", ["gene_id", "genome", "accepted_ko"],
+                          [["a", "G0", "K00001"], ["b", "G10", "-"]])
+        groups = write_tsv(self.tmp / "g.tsv", ["item", "group"], [["G0", "x"], ["G10", "y"]])
+        with self.assertRaisesRegex(ValueError, "at least two features"):
+            compare_groups(table, groups, self.tmp / "out", verbose=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
