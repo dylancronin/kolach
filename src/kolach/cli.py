@@ -49,6 +49,13 @@ def positive_int(value: str) -> int:
     return val
 
 
+def qlambda_value(value: str) -> float:
+    val = nonnegative_float(value)
+    if not 0.05 <= val < 1:
+        raise argparse.ArgumentTypeError(f"Value must be within [0.05, 1), got {value}")
+    return val
+
+
 CONFLICT_STRATEGY_HELP = (
     "Consensus conflict strategy for disjoint calls: multiple (default: sets accepted_ko and ko to '-', "
     "records conflicting alternatives in alternative_kos; recommended for downstream pathway tools to avoid "
@@ -453,6 +460,42 @@ def build_parser() -> argparse.ArgumentParser:
     specialise_parser.add_argument("--reactions-file", help="Custom reaction TSV (pathway, reaction_id, definition).")
     specialise_parser.add_argument("--pathways-file", help="Custom EMERGE refined pathway TSV.")
 
+    # Functional enrichment across groups of genomes (anvi'o's
+    # anvi-compute-functional-enrichment-across-genomes). No Snakemake.
+    compare_parser = subparsers.add_parser(
+        "compare",
+        help="Test which KOs, KEGG pathways, CAZy families or specialisation pathways are enriched "
+             "in groups of genomes (anvi'o functional enrichment).",
+    )
+    compare_parser.add_argument(
+        "--annotation-table", required=True,
+        help="kolach_annotations.tsv covering all genomes (one combined annotate run).")
+    compare_parser.add_argument(
+        "--groups", required=True,
+        help="TSV with a header: 'item' (anvi'o groups-txt) or 'genome', and 'group'.")
+    compare_parser.add_argument("--output-dir", required=True, help="Where to write the enrichment tables.")
+    compare_genomes = compare_parser.add_mutually_exclusive_group()
+    compare_genomes.add_argument("--gene-genome-map", help="TSV with gene_id and genome columns.")
+    compare_genomes.add_argument(
+        "--genome-column", help="Annotation-table column naming each gene's genome (default: 'genome').")
+    compare_parser.add_argument(
+        "--features", nargs="+", choices=["ko", "pathway", "cazy", "specialisation"], default=["ko"],
+        help="Feature types to test (default: ko). pathway needs --database-dir; cazy needs dbCAN "
+             "columns; specialisation needs --metabolic-pathways-table.")
+    compare_parser.add_argument("--ko-column", default="accepted_ko",
+                                help="Column with KO identifiers (default: 'accepted_ko').")
+    compare_parser.add_argument(
+        "--database-dir", help="Directory containing (or to receive) ko00001.json, for --features pathway.")
+    compare_parser.add_argument(
+        "--metabolic-pathways-table",
+        help="kolach_metabolic_pathways.tsv from `annotate --add-specialisations` or `specialise`.")
+    compare_parser.add_argument(
+        "--include-ungrouped", action="store_true",
+        help="Compare genomes missing from --groups as a group named 'UNGROUPED' (default: exclude them).")
+    compare_parser.add_argument(
+        "--qlambda", type=qlambda_value,
+        help="Maximum lambda for q-value estimation, in [0.05, 1) (default: min(0.95, largest p-value)).")
+
     return parser
 
 
@@ -836,6 +879,24 @@ def main(argv=None):
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach specialise: error: {error}\n")
         print(f"[kolach] Wrote specialisations to {paths['specialisations']}")
+
+    elif args.command == "compare":
+        from kolach.compare import compare_groups
+
+        if "pathway" in args.features and not args.database_dir:
+            parser.error("--features pathway requires --database-dir")
+        if "specialisation" in args.features and not args.metabolic_pathways_table:
+            parser.error("--features specialisation requires --metabolic-pathways-table")
+        try:
+            compare_groups(
+                args.annotation_table, args.groups, args.output_dir,
+                features=args.features, gene_genome_map=args.gene_genome_map,
+                genome_column=args.genome_column, ko_column=args.ko_column,
+                database_dir=args.database_dir, metabolic_pathways=args.metabolic_pathways_table,
+                include_ungrouped=args.include_ungrouped, qlambda=args.qlambda,
+            )
+        except (ValueError, OSError) as error:
+            parser.exit(1, f"kolach compare: error: {error}\n")
 
     elif args.command == "pathway":
         from kolach.pathways import annotate_pathways
