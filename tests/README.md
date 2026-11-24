@@ -39,9 +39,11 @@ It is test-only and is excluded from the installed package by the existing
 
 ## Other suites
 
-- `test_methods.py`: KOfam threshold/rescue rules (`assign_hits`), hmmsearch table
-  parsing, FASTA validation, and command construction for hmmsearch, emapper.py
-  and DeepKOALA downloads, with external tools mocked.
+- `test_methods.py`: KOfam threshold/rescue rules (`assign_hits`), the pyhmmer
+  KOfam search on small built profiles (checked against HMMER's tblout writer,
+  and against `hmmsearch` when it is installed), FASTA validation, pprodigal gene
+  prediction, and command construction for emapper.py and DeepKOALA downloads,
+  with external tools mocked.
 - `test_cli.py`: argument validation, shared integration options, the typed JSON
   config handed to Snakemake, and dependency preflight.
 - `test_workflows.py`: `snakemake -n` dry runs of the bundled workflows; skipped

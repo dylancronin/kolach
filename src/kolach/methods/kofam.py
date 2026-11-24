@@ -8,10 +8,8 @@ import gzip
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import shutil
-import subprocess
 import tarfile
 import tempfile
 from urllib.request import urlopen
@@ -145,13 +143,57 @@ def assign_hits(hits, profiles, *, fraction=0.75, evalue=1e-5, rescue=True):
 
 
 def check_dependencies():
-    """Fail fast when the HMMER executable is unavailable."""
-    if not shutil.which("hmmsearch"):
-        raise FileNotFoundError(
-            "The 'hmmsearch' executable was not found in PATH. "
-            "Please install HMMER (e.g. conda install -c bioconda hmmer) "
-            "or ensure your conda environment is activated."
-        )
+    """Fail fast when pyhmmer (HMMER's Python bindings) is unavailable."""
+    try:
+        import pyhmmer  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            "The KOfam search needs pyhmmer (HMMER 3.4 Python bindings). "
+            "Install it with `pip install pyhmmer` or activate the kolach environment."
+        ) from exc
+
+
+def _name(value):
+    return value.decode() if isinstance(value, bytes) else value
+
+
+def _tblout(value, spec):
+    """A value as `hmmsearch --tblout` prints it, parsed back."""
+    return float(format(value, spec))
+
+
+def search_hits(hmm_path, fasta, count, threads=1, no_prefiltering=False):
+    """hmmsearch the KOfam profiles against the proteins with pyhmmer; yield tblout-style hits.
+
+    pyhmmer loads the proteins once and hands profiles to worker threads as it
+    reads them, so each profile is read and prepared once. (One `hmmsearch
+    --cpu N` keeps only ~3 cores busy on a genome, and anvi'o's split of the
+    proteins across processes makes every process read all profiles again.)
+    Hits come in profile-file order, best first within a profile, as in the
+    tblout. Values are rounded as the tblout prints them (E-values %.2g, scores
+    %.1f) because the KOfam thresholds were validated against those values;
+    full precision could flip a hit that sits on a threshold.
+    """
+    import pyhmmer
+    from pyhmmer.easel import Alphabet, SequenceFile
+    from pyhmmer.plan7 import HMMFile
+
+    amino = Alphabet.amino()
+    with SequenceFile(str(fasta), format="fasta", digital=True, alphabet=amino) as handle:
+        sequences = handle.read_block()
+    options = {"cpus": threads, "Z": count, "domZ": count}
+    if no_prefiltering:
+        options.update(T=-20, domT=-20)  # hmmsearch -T -20 --domT -20
+    with HMMFile(str(hmm_path)) as hmms:
+        for hits in pyhmmer.hmmsearch(hmms, sequences, **options):
+            ko = _name(hits.query.name)
+            for hit in hits.reported:
+                best = hit.best_domain
+                yield {"gene_id": _name(hit.name), "ko": ko,
+                       "e_value": _tblout(hit.evalue, ".2g"), "bit_score": _tblout(hit.score, ".1f"),
+                       # The tblout's best-domain E-value is that domain's P-value times Z.
+                       "domain_e_value": _tblout(best.pvalue * count, ".2g"),
+                       "domain_bit_score": _tblout(best.score, ".1f")}
 
 
 def annotate(args, output):
@@ -163,18 +205,13 @@ def annotate(args, output):
     threads = getattr(args, "threads", 1)
     if threads < 1:
         raise ValueError("Threads must be at least 1")
-    with tempfile.TemporaryDirectory(prefix="kolach-kofam-") as tmp:
-        table = Path(tmp) / "hits.tbl"
-        cmd = ["hmmsearch", "--cpu", str(threads), "--noali", "-o", os.devnull,
-               "--tblout", str(table), "-Z", str(count), "--domZ", str(count)]
-        if getattr(args, "no_hmmer_prefiltering", False):
-            cmd.extend(["-T", "-20", "--domT", "-20"])
-        cmd.extend([str(db / "profiles.hmm"), str(fasta)])
-        subprocess.run(cmd, check=True)
-        rows = assign_hits(parse_hits(table), profiles,
-                           fraction=getattr(args, "heuristic_bitscore_fraction", 0.75),
-                           evalue=getattr(args, "heuristic_e_value", 1e-5),
-                           rescue=not getattr(args, "skip_bitscore_heuristic", False))
-        writer = csv.DictWriter(output, fieldnames=FIELDS, delimiter="\t")
-        writer.writeheader()
-        writer.writerows(rows)
+    # Z/domZ fixed to the protein count, as anvi'o passes -Z/--domZ.
+    hits = search_hits(db / "profiles.hmm", fasta, count, threads=threads,
+                       no_prefiltering=getattr(args, "no_hmmer_prefiltering", False))
+    rows = assign_hits(hits, profiles,
+                       fraction=getattr(args, "heuristic_bitscore_fraction", 0.75),
+                       evalue=getattr(args, "heuristic_e_value", 1e-5),
+                       rescue=not getattr(args, "skip_bitscore_heuristic", False))
+    writer = csv.DictWriter(output, fieldnames=FIELDS, delimiter="\t")
+    writer.writeheader()
+    writer.writerows(rows)

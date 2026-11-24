@@ -18,7 +18,7 @@ first. See the [walkthrough](docs/specialisation.md) and
 [update history](CHANGELOG.md).
 
 `kolach` provides unified workflows to download databases and assign KO identifiers to protein sequences using three complementary methods:
-- **KOfam**: Profile HMM searches with bitscore thresholds and heuristic rescue.
+- **KOfam**: Profile HMM searches with bitscore thresholds and heuristic rescue. The search runs HMMER 3.4 through pyhmmer, which shares the profiles across `--threads` cores (results match `hmmsearch --tblout` exactly; see `tests/kofam_pyhmmer_benchmark/`).
 - **DeepKOALA**: Deep learning GRU models for complete or fragmented sequences.
 - **eggNOG**: Orthology assignment via eggNOG orthologous groups and DIAMOND/MMseqs2.
 
