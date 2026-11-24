@@ -63,7 +63,20 @@ class TestWorkflowDryRun(unittest.TestCase):
             "output_dir": str(self.dir / "out"), "databases": ["kofam"],
         })
         self.assertIn("annotate_kofam", out)
+        self.assertNotIn("predict_genes", out)
         self.assertNotIn("annotate_pathways", out)
+
+    def test_annotate_genome_fasta_runs_predict_genes_before_annotation(self):
+        genome = self.dir / "genome.fna"
+        genome.write_text(">contig1\nATGAAACCCGGGTTTTAA\n")
+        out = self.dry_run("annotate.smk", {
+            "database_dir": str(self.db), "genome_fasta": str(genome),
+            "output_dir": str(self.dir / "out"), "databases": ["kofam"],
+        })
+        for expected in ("predict_genes", "prodigal_proteins.faa", "prodigal_genes.fna",
+                         "prodigal_genes.gff", "annotate_kofam", "integrate_annotations"):
+            self.assertIn(expected, out)
+        self.assertLess(out.index("rule predict_genes:"), out.index("rule annotate_kofam:"))
 
     def test_download_kofam_eggnog_and_kegg(self):
         empty = self.dir / "empty_db"
@@ -100,8 +113,10 @@ class TestWorkflowDryRun(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("snakemake_executor_plugin_slurm"),
                          "Slurm executor plugin not installed")
     def test_annotate_slurm_profile_resources_and_localrules(self):
+        genome = self.dir / "genome.fna"
+        genome.write_text(">contig1\nATGAAACCCGGGTTTTAA\n")
         out = self.dry_run("annotate.smk", {
-            "database_dir": str(self.db), "protein_fasta": str(self.fasta),
+            "database_dir": str(self.db), "genome_fasta": str(genome),
             "output_dir": str(self.dir / "out"), "databases": ["kofam", "eggnog", "deepkoala"],
             "add_pathways": True, "deepkoala_resources": {"gpu": 1, "slurm_partition": "gpu"},
         }, extra=["--executor", "slurm", "--jobs", "4", "--workflow-profile", str(WORKFLOWS / "profiles" / "slurm"),
@@ -110,6 +125,8 @@ class TestWorkflowDryRun(unittest.TestCase):
         for block in re.split(r"^(?:local)?rule ", out, flags=re.M)[1:]:
             name, _, body = block.partition(":")
             blocks[name] = body.split("\n[", 1)[0]
+        self.assertIn("mem_mb=32000", blocks["predict_genes"])
+        self.assertIn("runtime=120", blocks["predict_genes"])
         self.assertIn("mem_mb=64000", blocks["annotate_eggnog"])
         self.assertIn("runtime=720", blocks["annotate_eggnog"])
         self.assertIn("mem_mb=32000", blocks["annotate_kofam"])

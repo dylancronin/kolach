@@ -1,14 +1,27 @@
 from pathlib import Path
 
 DB_DIR = Path(config["database_dir"]).expanduser().resolve()
-PROTEIN_FASTA = str(Path(config["protein_fasta"]).expanduser().resolve())
 OUTDIR = str(Path(config["output_dir"]).expanduser().resolve())
+GENOME_FASTA = (str(Path(config["genome_fasta"]).expanduser().resolve())
+                if config.get("genome_fasta") else None)
+if GENOME_FASTA:
+    PROTEIN_FASTA = f"{OUTDIR}/prodigal_proteins.faa"
+else:
+    PROTEIN_FASTA = str(Path(config["protein_fasta"]).expanduser().resolve())
 SELECTED_DBS = set(config.get("databases", ["kofam"]))
 ADD_PATHWAYS = str(config.get("add_pathways", "false")).lower() in ("true", "1", "yes")
 ADD_SPECIALISATIONS = str(config.get("add_specialisations", "false")).lower() in ("true", "1", "yes")
 
 targets = []
 supplementary_targets = []
+
+if GENOME_FASTA:
+    include: "rules/predict_genes.smk"
+    supplementary_targets.extend([
+        f"{OUTDIR}/prodigal_proteins.faa",
+        f"{OUTDIR}/prodigal_genes.fna",
+        f"{OUTDIR}/prodigal_genes.gff",
+    ])
 
 if "dbcan" in SELECTED_DBS:
     DBCAN_DIR = str(DB_DIR / "dbcan")

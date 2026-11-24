@@ -449,7 +449,7 @@ class TestInputsAndOutputs(unittest.TestCase):
         from kolach.cli import annotate_config, build_parser
         parse = build_parser().parse_args
         config = annotate_config(parse(["annotate", "--protein-fasta", "dir/MAG_7.faa.gz", "--database-dir", "db",
-                                        "--add-specialisations"]))
+                                        "--databases", "kofam", "--add-specialisations"]))
         self.assertIs(config["add_specialisations"], True)
         self.assertEqual(config["genome_id"], "MAG_7")
         self.assertEqual(config["databases"], ["kofam", "dbcan"])
