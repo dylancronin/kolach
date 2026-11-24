@@ -3,7 +3,7 @@
 Genome annotation targeting KEGG Orthologies (KOs).
 
 Optional CAZyme annotation is available with `--databases dbcan` for both
-`download` and `annotate`. It runs dbCAN family/subfamily HMM searches and CAZy
+`download` and `annotate` (`annotate` runs it by default once it is downloaded). It runs dbCAN family/subfamily HMM searches and CAZy
 DIAMOND searches, appends supplementary columns to the gene table, and retains
 domain-level evidence in `kolach_evidence.tsv`, with an overview-style summary
 in `dbcan_overview.tsv`. Raw files are optional (`--dbcan-keep-raw`).
@@ -76,18 +76,24 @@ Optional download flags:
 
 The KEGG Orthology hierarchy (`ko00001.json`) used by `--add-pathways` is downloaded alongside the selected databases, so annotation runs do not need network access.
 
-### 2. Annotate Proteins
+### 2. Annotate Proteins or Genomes
 
 ```bash
 kolach annotate \
     --protein-fasta proteins.faa \
     --database-dir /path/to/databases \
-    --databases kofam deepkoala eggnog \
     --output-dir kolach_output \
     --threads 8
 ```
 
+By default `annotate` uses every annotation database (kofam, eggnog, deepkoala, dbcan) already downloaded in `--database-dir`, and prints the list it picked. Pass `--databases` to run only some of them, e.g. `--databases kofam eggnog`.
+
+To start from a nucleotide genome FASTA instead of predicted proteins, pass `--genome-fasta` in place of `--protein-fasta`. `kolach` will first run `pprodigal` (`prodigal -p meta`) in parallel to write `prodigal_proteins.faa`, `prodigal_genes.fna`, and `prodigal_genes.gff` in `--output-dir`, then annotate the predicted proteins. The terminal `*` stop codon is removed from `prodigal_proteins.faa`, so the proteins match stop-free inputs (DeepKOALA would otherwise read `*` as an unknown residue). A `--gene-genome-map` must use the predicted gene IDs (`<contig>_<n>`); it is checked as soon as gene prediction finishes.
+
 Key options:
+- `--protein-fasta` / `--genome-fasta`: Input protein FASTA, or nucleotide genome FASTA (mutually exclusive; `--genome-fasta` runs `pprodigal -p meta` before annotation).
+- `--databases`: Annotation databases to run (default: all of kofam, eggnog, deepkoala and dbcan found in `--database-dir`).
+- `--prodigal-chunksize`: Sequences per `pprodigal` chunk (`-C`) with `--genome-fasta` (default: auto-sized to `ceil(contigs / threads)`, capped at `2000`).
 - `--deepkoala-model`: `full` (complete proteins, default) or `frag` (metagenomic fragments).
 - `--device`: Compute device for DeepKOALA (`auto`, `cpu`, or `cuda`).
 - `--batch-size`: Batch size for DeepKOALA inference (default: `64`).
@@ -119,7 +125,7 @@ When `--protein-fasta` is given, gene IDs (the first token of each header) must 
 
 ### 4. Running on Slurm
 
-`annotate` and `download` can run as one small controller job that submits each heavy step as its own Slurm job, so the tools (or the downloads) run at the same time. Each of these is a separate job: kofam, eggnog, deepkoala, dbcan, graftm, and each database download. Integration, pathways, specialisation and the KEGG hierarchy download are light, so they run inside the controller.
+`annotate` and `download` can run as one small controller job that submits each heavy step as its own Slurm job, so the tools (or the downloads) run at the same time. Each of these is a separate job: `predict_genes` (when `--genome-fasta` is used), kofam, eggnog, deepkoala, dbcan, graftm, and each database download. Integration, pathways, specialisation and the KEGG hierarchy download are light, so they run inside the controller.
 
 ```bash
 #!/bin/bash

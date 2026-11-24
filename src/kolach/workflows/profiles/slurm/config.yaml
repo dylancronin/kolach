@@ -10,6 +10,7 @@
 # Snakemake's small default mem_mb never reaches sbatch --mem.
 
 set-threads:
+  predict_genes: 8
   annotate_kofam: 8
   annotate_eggnog: 16
   annotate_deepkoala: 8
@@ -22,6 +23,9 @@ set-threads:
   download_graftm: 1
 
 set-resources:
+  predict_genes:
+    mem_mb: 32000
+    runtime: 120
   annotate_kofam:
     mem_mb: 32000
     runtime: 360

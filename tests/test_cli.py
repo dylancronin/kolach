@@ -49,6 +49,45 @@ class TestParser(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["integrate", "--output-file", "o.tsv", "--add-pathways"])
 
+    def test_annotate_requires_exactly_one_input_fasta(self):
+        self.assert_rejected("annotate", "--database-dir", "db")
+        self.assert_rejected(
+            "annotate", "--protein-fasta", "p.faa", "--genome-fasta", "g.fna", "--database-dir", "db",
+        )
+        args = parse("annotate", "--genome-fasta", "g.fna", "--database-dir", "db")
+        self.assertEqual(args.genome_fasta, "g.fna")
+        self.assertIsNone(args.protein_fasta)
+
+    def test_every_cli_option_has_a_short_flag(self):
+        parser = cli.build_parser()
+        parsers = [("kolach", parser)]
+        for action in parser._actions:
+            if hasattr(action, "choices") and isinstance(action.choices, dict):
+                parsers.extend(action.choices.items())
+        for name, subparser in parsers:
+            for action in subparser._actions:
+                if not action.option_strings:
+                    continue
+                short = [opt for opt in action.option_strings if len(opt) == 2 and opt.startswith("-")]
+                self.assertEqual(len(short), 1, f"{name}: {action.option_strings} missing short option")
+
+        args = parse(
+            "annotate", "-g", "genome.fna", "-D", "db", "-d", "kofam", "eggnog",
+            "-o", "out", "-t", "8", "-C", "50", "-P", "-S", "-i", "mag1",
+            "-x", "slurm", "-A", "ACCT", "-q", "cpu", "-j", "4",
+        )
+        self.assertEqual(args.genome_fasta, "genome.fna")
+        self.assertEqual(args.database_dir, "db")
+        self.assertEqual(args.databases, ["kofam", "eggnog"])
+        self.assertEqual(args.output_dir, "out")
+        self.assertEqual(args.threads, 8)
+        self.assertEqual(args.prodigal_chunksize, 50)
+        self.assertTrue(args.add_pathways)
+        self.assertTrue(args.add_specialisations)
+        self.assertEqual(args.genome_id, "mag1")
+        self.assertEqual((args.executor, args.slurm_account, args.slurm_partition, args.jobs),
+                         ("slurm", "ACCT", "cpu", 4))
+
 
 class TestWorkflowConfig(unittest.TestCase):
     def test_annotate_config_is_typed_and_omits_unset_options(self):
@@ -113,9 +152,132 @@ class TestWorkflowConfig(unittest.TestCase):
         self.assertIn("1 duplicate gene ID(s): g1", err.getvalue())
         run.assert_not_called()
 
+    def test_annotate_config_with_genome_fasta(self):
+        args = parse(
+            "annotate", "--genome-fasta", "bins/mag_01.fna.gz", "--database-dir", "db",
+            "--databases", "kofam", "--add-specialisations", "--prodigal-chunksize", "50",
+        )
+        config = cli.annotate_config(args)
+        self.assertEqual(config["genome_fasta"], "bins/mag_01.fna.gz")
+        self.assertEqual(config["prodigal_chunksize"], 50)
+        self.assertNotIn("protein_fasta", config)
+        self.assertEqual(config["genome_id"], "mag_01")
+        self.assertIn("dbcan", config["databases"])
+
+    def test_annotate_genome_preflight_checks_pprodigal_and_duplicate_contigs(self):
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch.object(cli, "run_workflow") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as exit_:
+            cli.main(["annotate", "--genome-fasta", "g.fna", "--database-dir", "db", "--databases", "kofam"])
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("pprodigal", err.getvalue())
+        run.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            genome = Path(tmp) / "g.fna"
+            genome.write_text(">c1\nATG\n>c1\nATG\n")
+            with mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch.object(cli, "run_workflow") as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as exit_:
+                cli.main(["annotate", "--genome-fasta", str(genome), "--database-dir", "db",
+                          "--databases", "kofam"])
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("1 duplicate gene ID(s): c1", err.getvalue())
+        run.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            genome = Path(tmp) / "empty.fna"
+            genome.write_text("")
+            with mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch.object(cli, "run_workflow") as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit):
+                cli.main(["annotate", "--genome-fasta", str(genome), "--database-dir", "db",
+                          "--databases", "kofam"])
+        self.assertIn("contains no sequences", err.getvalue())
+        run.assert_not_called()
+
+
+class TestDatabaseDetection(unittest.TestCase):
+    @staticmethod
+    def make_db(root, names):
+        from kolach.methods.dbcan import ASSETS
+
+        files = {
+            "kofam": ["kofam/profiles.hmm", "kofam/ko_list"],
+            "eggnog": ["eggnog/.download_complete"],
+            "deepkoala": ["deepkoala/202608/manifest.json"],
+            "dbcan": [f"dbcan/{name}" for name in ASSETS],
+            "graftm": ["graftm/.download_complete"],
+        }
+        for name in names:
+            for rel in files[name]:
+                path = Path(root) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+    def test_downloaded_databases_finds_complete_downloads_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(cli.downloaded_databases(tmp), [])
+            self.assertEqual(cli.downloaded_databases(Path(tmp) / "missing"), [])
+            self.make_db(tmp, ["dbcan", "deepkoala", "eggnog", "kofam", "graftm"])
+            self.assertEqual(cli.downloaded_databases(tmp), ["kofam", "eggnog", "deepkoala", "dbcan"])
+        with tempfile.TemporaryDirectory() as tmp:
+            # Partial downloads are not picked up: kofam without ko_list, dbCAN
+            # without its assets, a DeepKOALA directory with no release.
+            (Path(tmp) / "kofam").mkdir()
+            (Path(tmp) / "kofam" / "profiles.hmm").touch()
+            (Path(tmp) / "dbcan").mkdir()
+            (Path(tmp) / "dbcan" / "CAZy.dmnd").touch()
+            (Path(tmp) / "deepkoala" / "resources").mkdir(parents=True)
+            self.make_db(tmp, ["eggnog"])
+            self.assertEqual(cli.downloaded_databases(tmp), ["eggnog"])
+
+    def test_detection_follows_deepkoala_release_and_eggnog_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_db(tmp, ["deepkoala", "eggnog"])
+            self.assertEqual(cli.downloaded_databases(tmp), ["eggnog", "deepkoala"])
+            # An interrupted newer download leaves an empty release directory,
+            # which "latest" would pick.
+            (Path(tmp) / "deepkoala" / "202701").mkdir()
+            self.assertEqual(cli.downloaded_databases(tmp), ["eggnog"])
+            self.assertEqual(cli.downloaded_databases(tmp, deepkoala_release="202608"), ["eggnog", "deepkoala"])
+            self.assertEqual(cli.downloaded_databases(tmp, deepkoala_release="202501"), ["eggnog"])
+            # The default eggNOG download has no MMseqs database.
+            self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["deepkoala"])
+            (Path(tmp) / "eggnog" / "eggnog.db.mmseqs").touch()
+            self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["eggnog", "deepkoala"])
+
+    def test_annotate_defaults_to_downloaded_databases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_db(tmp, ["kofam", "dbcan"])
+            args = ["annotate", "--protein-fasta", "p.faa", "--database-dir", tmp]
+            self.assertEqual(cli.annotate_config(parse(*args))["databases"], ["kofam", "dbcan"])
+            # An explicit --databases still wins.
+            self.assertEqual(cli.annotate_config(parse(*args, "-d", "kofam"))["databases"], ["kofam"])
+            with mock.patch.object(cli, "check_annotation_dependencies") as deps, \
+                    mock.patch("kolach.integrate.read_fasta_ids", return_value=["g1"]), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                cli.main(args)
+            self.assertEqual(run.call_args.args[1]["databases"], ["kofam", "dbcan"])
+            self.assertEqual(deps.call_args.args[0], ["kofam", "dbcan"])
+            self.assertIn("using downloaded databases: kofam dbcan", err.getvalue())
+
+    def test_annotate_without_downloaded_databases_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(cli, "run_workflow") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit):
+            cli.main(["annotate", "--protein-fasta", "p.faa", "--database-dir", tmp])
+        self.assertIn("no annotation databases found", err.getvalue())
+        run.assert_not_called()
+
 
 class TestSlurmExecutor(unittest.TestCase):
-    BASE = ["annotate", "--protein-fasta", "p.faa", "--database-dir", "db"]
+    BASE = ["annotate", "--protein-fasta", "p.faa", "--database-dir", "db", "--databases", "kofam"]
 
     def run_main(self, argv):
         """Run cli.main with the workflow mocked; return (run_workflow mock, stderr)."""
