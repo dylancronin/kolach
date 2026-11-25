@@ -211,10 +211,14 @@ def annotate_pathways(
                 paths |= info["pathway"]
         return _join(cats), _join(subcats), _join(paths)
 
-    results = df[ko_col].apply(lookup_kos)
-    cat_series = results.apply(lambda x: x[0])
-    subcat_series = results.apply(lambda x: x[1])
-    path_series = results.apply(lambda x: x[2])
+    # Each distinct KO cell is looked up once, then attached to every row with that cell.
+    distinct = pd.unique(df[ko_col])
+    lookups = pd.DataFrame([lookup_kos(value) for value in distinct], index=distinct,
+                           columns=["category", "subcategory", "pathway"], dtype=object)
+    by_row = lookups.reindex(df[ko_col])
+    cat_series = pd.Series(by_row["category"].to_numpy(), index=df.index, dtype=object)
+    subcat_series = pd.Series(by_row["subcategory"].to_numpy(), index=df.index, dtype=object)
+    path_series = pd.Series(by_row["pathway"].to_numpy(), index=df.index, dtype=object)
 
     # If columns already exist (e.g. re-running or updating), remove them before inserting
     existing_to_drop = [

@@ -4,7 +4,6 @@ Reference: DRAM2 4536cd93, modules/nf-core/rundbcan/cazymeannotation.
 Only upstream-filtered hits are imported; recommendations are kept separately.
 """
 from collections import namedtuple
-import csv
 import hashlib
 import json
 import math
@@ -14,7 +13,10 @@ import shutil
 import subprocess
 import tempfile
 
+import pandas as pd
+
 from kolach.download import download_atomic
+from kolach.tables import parse_distinct, parse_table, raise_first_problem, scan_table, write_records
 
 VERSION = "5.2.9"
 RELEASE = "db_v5-2-9_5-5-2026"
@@ -83,26 +85,27 @@ def tool_version():
     return VERSION
 
 
-def _read_table(path, required, aliases=None):
-    with open(path, newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        if reader.fieldnames and aliases:
-            reader.fieldnames = [aliases.get(column, column) for column in reader.fieldnames]
-        if not reader.fieldnames or not set(required) <= set(reader.fieldnames):
-            raise ValueError(f"Missing required columns in {path}: {required}")
-        if len(reader.fieldnames) != len(set(reader.fieldnames)):
-            raise ValueError(f"Duplicate columns in {path}")
-        rows = list(reader)
-        if any(None in row or any(value is None for value in row.values()) for row in rows):
-            raise ValueError(f"Malformed TSV row in {path}")
-        return rows
+def _read_table(path, required, aliases=None) -> pd.DataFrame:
+    """All columns as literal text, renamed by `aliases`; required columns and a complete structure are checked.
+
+    Duplicate names are checked after renaming, because two source names can
+    map to one alias.
+    """
+    shape = scan_table(path)
+    columns = [aliases.get(column, column) for column in shape.header] if shape.header and aliases else shape.header
+    if not columns or not set(required) <= set(columns):
+        raise ValueError(f"Missing required columns in {path}: {required}")
+    if len(columns) != len(set(columns)):
+        raise ValueError(f"Duplicate columns in {path}")
+    if shape.bad_width:
+        raise ValueError(f"Malformed TSV row in {path}")
+    table = parse_table(path, shape)
+    table.columns = columns
+    return table
 
 
 def write_table(path, columns, rows):
-    with open(path, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, delimiter="\t", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
+    write_records(rows, path, columns)
 
 
 def validate_database(directory):
@@ -232,7 +235,7 @@ def parse_outputs(native, gene_ids, id_map=None):
     for method, source in SOURCES.items():
         required = [source.gene, source.feature, source.start, source.end, source.e_value,
                     source.score, *(SUBFAMILY_COLUMNS if method == "dbCANsub" else ())]
-        for row in _read_table(native / source.file, required):
+        for row in _read_table(native / source.file, required).to_dict("records"):
             gene = _restore(to_gene, row[source.gene])
             feature = row[source.feature].removesuffix(".hmm")
             record = {
@@ -247,7 +250,8 @@ def parse_outputs(native, gene_ids, id_map=None):
             _add_features(genes[gene], method, gene, feature, row)
             evidence.append(record)
     recommended = {}
-    for row in _read_table(native / "overview.tsv", ["Gene ID", "#ofTools", "Recommend Results"]):
+    overview = _read_table(native / "overview.tsv", ["Gene ID", "#ofTools", "Recommend Results"])
+    for row in overview.to_dict("records"):
         gene = _restore(to_gene, row["Gene ID"])
         if gene in recommended:
             raise ValueError(f"Duplicate overview gene ID: {gene!r}")
@@ -294,28 +298,42 @@ def prepare_input(fasta, directory, gene_ids):
     return id_map
 
 
+def _tool_count(value):
+    return _number(value, "tool count", maximum=3, integer=True)
+
+
 def read_summary(path):
-    rows = _read_table(path, ["gene_id", *SUMMARY_COLUMNS])
-    seen = set()
-    for row in rows:
-        if not row["gene_id"] or row["gene_id"] in seen:
-            raise ValueError(f"Empty or duplicate dbCAN gene ID in {path}")
-        seen.add(row["gene_id"])
-        count = _number(row["dbcan_tools_count"], "tool count", maximum=3, integer=True)
-        if count != len(_parts(row["dbcan_methods"])):
-            raise ValueError(f"dbCAN tool count disagrees with methods for {row['gene_id']!r}")
-    return [{key: row[key] for key in ["gene_id", *SUMMARY_COLUMNS]} for row in rows]
+    return read_summary_table(path).to_dict("records")
+
+
+def read_summary_table(path) -> pd.DataFrame:
+    """The gene_id and summary columns of a dbCAN overview, checked row by row in file order."""
+    table = _read_table(path, ["gene_id", *SUMMARY_COLUMNS])[["gene_id", *SUMMARY_COLUMNS]]
+    genes, counts, methods = table["gene_id"], table["dbcan_tools_count"], table["dbcan_methods"]
+    tool_counts, errors = parse_distinct(counts, _tool_count)
+    invalid = counts.isin(list(errors))
+    listed = methods.map({value: len(_parts(value)) for value in pd.unique(methods)})
+    disagree = ~invalid & counts.map(tool_counts).ne(listed)
+    raise_first_problem([
+        (genes.eq("") | genes.duplicated(), lambda row: f"Empty or duplicate dbCAN gene ID in {path}"),
+        (invalid, lambda row: str(errors[counts[row]])),
+        (disagree, lambda row: f"dbCAN tool count disagrees with methods for {genes[row]!r}"),
+    ])
+    return table.reset_index(drop=True)
 
 
 def read_evidence(path, gene_ids):
     """Read domain evidence with the same inventory and numeric checks as searches."""
-    rows = _read_table(path, EVIDENCE_COLUMNS,
-                       aliases={combined: native for native, combined in COMBINED_EVIDENCE_NAMES.items()})
+    table = _read_table(path, EVIDENCE_COLUMNS,
+                        aliases={combined: native for native, combined in COMBINED_EVIDENCE_NAMES.items()})
     # A standard Kolach evidence table can be reused without retaining raw files.
-    if rows and "dbcan_method" in rows[0]:
-        rows = [{**row, "method": row["dbcan_method"]} for row in rows if row["method"] == "dbcan"]
+    if len(table) and "dbcan_method" in table.columns:
+        table = table[table["method"] == "dbcan"].copy()
+        table["method"] = table["dbcan_method"]
+    records = table[EVIDENCE_COLUMNS].to_dict("records")
     inventory = set(gene_ids)
-    for row in rows:
+    # Evidence records are validated one by one with the checks used for fresh searches.
+    for row in records:
         if row["gene_id"] not in inventory:
             raise ValueError(f"Unknown dbCAN evidence gene ID: {row['gene_id']!r}")
         if row["method"] not in {"hmm", "dbCANsub", "diamond"}:
@@ -323,7 +341,7 @@ def read_evidence(path, gene_ids):
         _validate_record(row)
         if not isinstance(json.loads(row["source_row"]), dict):
             raise ValueError("dbCAN source row must be a JSON object")
-    return [{column: row[column] for column in EVIDENCE_COLUMNS} for row in rows]
+    return records
 
 
 def _check_output_paths(database, fasta, output, published):

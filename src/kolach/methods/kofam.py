@@ -3,7 +3,6 @@
 Reference: merenlab/anvio, tag v9, anvio/metabolism/annotate.py.
 This implementation operates on protein FASTA files, without a contigs database.
 """
-import csv
 import gzip
 import hashlib
 import json
@@ -14,6 +13,8 @@ import tarfile
 import tempfile
 from urllib.request import urlopen
 
+from kolach.tables import parse_distinct, raise_first_problem, read_table, write_records
+
 REFERENCE = "https://github.com/merenlab/anvio/blob/v9/anvio/metabolism/annotate.py"
 BASE_URL = "https://www.genome.jp/ftp/db/kofam/"
 FIELDS = ["gene_id", "ko", "assignment", "score_type", "threshold", "bit_score",
@@ -21,14 +22,23 @@ FIELDS = ["gene_id", "ko", "assignment", "score_type", "threshold", "bit_score",
 
 
 def read_profiles(path):
+    """{KO: ko_list row, with a float threshold}; KOs without a threshold ('-') are left out."""
+    if Path(path).stat().st_size == 0:
+        raise ValueError("No KOfam profiles with numeric thresholds found")
+    table = read_table(path, encoding="utf-8")
     profiles = {}
-    with open(path, encoding="utf-8") as handle:
-        for row in csv.DictReader(handle, delimiter="\t"):
-            if row["threshold"] == "-":
-                continue  # anvi'o's default excludes KOs without thresholds
-            threshold = float(row["threshold"])
-            if not math.isfinite(threshold) or row["score_type"] not in {"full", "domain"}:
-                raise ValueError(f"Invalid threshold/score type for {row['knum']}")
+    if not table.empty:
+        # anvi'o's default excludes KOs without thresholds.
+        table = table[table["threshold"] != "-"]
+        thresholds, errors = parse_distinct(table["threshold"], float)
+        numbers = table["threshold"].map(thresholds).astype(float)  # NaN where unparsable
+        unusable = ~numbers.map(math.isfinite).astype(bool)
+        raise_first_problem([
+            (table["threshold"].isin(list(errors)), lambda row: str(errors[table.at[row, "threshold"]])),
+            (unusable | ~table["score_type"].isin(["full", "domain"]),
+             lambda row: f"Invalid threshold/score type for {table.at[row, 'knum']}"),
+        ])
+        for row, threshold in zip(table.to_dict("records"), numbers.tolist()):
             profiles[row["knum"]] = {**row, "threshold": threshold}
     if not profiles:
         raise ValueError("No KOfam profiles with numeric thresholds found")
@@ -212,6 +222,5 @@ def annotate(args, output):
                        fraction=getattr(args, "heuristic_bitscore_fraction", 0.75),
                        evalue=getattr(args, "heuristic_e_value", 1e-5),
                        rescue=not getattr(args, "skip_bitscore_heuristic", False))
-    writer = csv.DictWriter(output, fieldnames=FIELDS, delimiter="\t")
-    writer.writeheader()
-    writer.writerows(rows)
+    # csv.DictWriter's default CRLF line endings, kept for byte-identical tables.
+    write_records(rows, output, FIELDS, lineterminator="\r\n")

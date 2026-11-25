@@ -12,6 +12,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from kolach.tables import write_table
+
 KO_REGEX = re.compile(r"\bK\d{5}\b")
 _KO_DELIMITERS = re.compile(r"[,+;\s|]+")
 
@@ -195,10 +197,30 @@ def _finite(value):
     return pd.notna(value) and np.isfinite(value)
 
 
-def _threshold_status(score, cutoff):
-    if _finite(score) and _finite(cutoff):
-        return THRESHOLD_PASSING if score >= cutoff else BELOW_THRESHOLD
-    return UNKNOWN
+def _finite_values(values) -> pd.Series:
+    """Values as floats, with missing, non-numeric and infinite values as NaN."""
+    numbers = pd.to_numeric(pd.Series(values), errors="coerce").astype(float)
+    return numbers.where(np.isfinite(numbers))
+
+
+def _threshold_statuses(scores, cutoffs) -> np.ndarray:
+    """Per hit: passing when score >= cutoff, below otherwise; unknown unless both are finite."""
+    scores, cutoffs = _finite_values(scores).to_numpy(), _finite_values(cutoffs).to_numpy()
+    known = ~np.isnan(scores) & ~np.isnan(cutoffs)
+    with np.errstate(invalid="ignore"):
+        passing = scores >= cutoffs
+    return np.select([known & passing, known], [THRESHOLD_PASSING, BELOW_THRESHOLD], UNKNOWN).astype(object)
+
+
+def _lower_text(values: pd.Series) -> pd.Series:
+    """Stripped, lower-case text; missing values become ''."""
+    return values.fillna("").astype(str).str.strip().str.lower()
+
+
+def _kos_per_row(labels: pd.Series) -> pd.Series:
+    """Each row's KOs as a sorted tuple, parsing every distinct label once with `parse_kos`."""
+    parsed = {label: tuple(sorted(parse_kos(label))) for label in pd.unique(labels)}
+    return labels.map(parsed)
 
 
 def extract_kofam_records(
@@ -224,26 +246,25 @@ def extract_kofam_records(
     frame = frame[frame["ko"].str.fullmatch(KO_REGEX, na=False)].copy()
     if frame.empty:
         return []
-    selected = []
-    statuses = []
+    # Each hit is judged on its profile's score type; domain profiles never fall
+    # back to full-sequence metrics (see select_kofam_scores).
+    kind = _lower_text(frame["score_type"])
+    full, domain = kind.eq("full").to_numpy(), kind.eq("domain").to_numpy()
+    frame["_sel_bit_score"] = np.where(full, _finite_values(frame["bit_score"]),
+                                       np.where(domain, _finite_values(frame["domain_bit_score"]), np.nan))
+    frame["_sel_e_value"] = np.where(full, _finite_values(frame["e_value"]),
+                                     np.where(domain, _finite_values(frame["domain_e_value"]), np.nan))
+    selected_kind = kind.where(full | domain, "-")
+    # (bit score, E-value, score type) reused by the gene summary.
+    frame["_selected"] = list(zip(frame["_sel_bit_score"].tolist(), frame["_sel_e_value"].tolist(),
+                                  selected_kind.tolist()))
+    # An explicit assignment wins over the threshold comparison.
     assignments = {"threshold": THRESHOLD_PASSING, "*": THRESHOLD_PASSING,
                    "rescued": HEURISTIC_RESCUED, "below_threshold": BELOW_THRESHOLD,
                    "below": BELOW_THRESHOLD, "none": BELOW_THRESHOLD}
-    # Iterating columns avoids constructing a pandas Series for each hit.
-    columns = zip(
-        frame["score_type"], frame["bit_score"], frame["e_value"],
-        frame["domain_bit_score"], frame["domain_e_value"], frame["threshold"],
-        frame["assignment"],
-    )
-    for score_type, bit_score, e_value, domain_score, domain_evalue, threshold, assignment in columns:
-        scores = select_kofam_scores(score_type, bit_score, e_value, domain_score, domain_evalue)
-        selected.append(scores)
-        status = assignments.get(_text(assignment, "").lower())
-        statuses.append(status or _threshold_status(scores[0], threshold))
-    frame["_selected"] = pd.Series(selected, index=frame.index, dtype=object)
-    frame["_sel_bit_score"] = [score for score, _, _ in selected]
-    frame["_sel_e_value"] = [evalue for _, evalue, _ in selected]
-    frame["_original_status"] = statuses
+    explicit = _lower_text(frame["assignment"]).map(assignments)
+    frame["_original_status"] = explicit.where(
+        explicit.notna(), pd.Series(_threshold_statuses(frame["_sel_bit_score"], frame["threshold"]), index=frame.index))
     frame = _deduplicate(frame, "_original_status", ["_sel_bit_score", "_sel_e_value"], [False, True])
     records = []
     for row in frame.to_dict("records"):
@@ -291,27 +312,25 @@ def extract_deepkoala_records(tsv_path: Union[str, Path]) -> list[dict]:
     _numeric_columns(frame, ["deepkoala_score", "deepkoala_threshold"])
     if "deepkoala_annotate" not in frame.columns:
         frame["deepkoala_annotate"] = ""
-    rows = []
-    for gene_id, labels, score, threshold, annotation in zip(
-        frame["gene_id"], frame["predict_label"], frame["deepkoala_score"],
-        frame["deepkoala_threshold"], frame["deepkoala_annotate"],
-    ):
-        if simple:
-            status, score_type = THRESHOLD_PASSING, "upstream_filtered"
-        elif "*" in _text(annotation, ""):
-            status, score_type = THRESHOLD_PASSING, "probability"
-        else:
-            status = _threshold_status(score, threshold)
-            score_type = "-" if status == UNKNOWN else "probability"
-        for ko in parse_kos(labels):
-            rows.append({
-                "gene_id": gene_id, "ko": ko, "original_status": status,
-                "score_type": score_type, "deepkoala_score": score,
-                "deepkoala_threshold": threshold,
-            })
-    if not rows:
+    if simple:
+        # Two-column label tables were already filtered by DeepKOALA.
+        status = pd.Series(THRESHOLD_PASSING, index=frame.index)
+        score_type = pd.Series("upstream_filtered", index=frame.index)
+    else:
+        starred = frame["deepkoala_annotate"].fillna("").astype(str).str.strip().str.contains("*", regex=False)
+        compared = pd.Series(_threshold_statuses(frame["deepkoala_score"], frame["deepkoala_threshold"]),
+                             index=frame.index)
+        status = compared.where(~starred, THRESHOLD_PASSING)
+        score_type = pd.Series(np.where(starred | compared.ne(UNKNOWN), "probability", "-"), index=frame.index)
+    hits = pd.DataFrame({
+        "gene_id": frame["gene_id"], "ko": _kos_per_row(frame["predict_label"]), "original_status": status,
+        "score_type": score_type, "deepkoala_score": frame["deepkoala_score"],
+        "deepkoala_threshold": frame["deepkoala_threshold"],
+    }).explode("ko")
+    hits = hits[hits["ko"].notna()].reset_index(drop=True)
+    if hits.empty:
         return []
-    frame = _deduplicate(pd.DataFrame(rows), "original_status", ["deepkoala_score"], [False])
+    frame = _deduplicate(hits, "original_status", ["deepkoala_score"], [False])
     records = []
     for row in frame.to_dict("records"):
         records.append(make_evidence_record(
@@ -386,26 +405,28 @@ def extract_eggnog_records(
     })
     _clean_gene_ids(frame, path, "eggNOG")
     _numeric_columns(frame, ["eggnog_bit_score", "eggnog_evalue"])
-    rows, sources_by_hit = [], {}
-    hits = zip(frame["gene_id"], frame["eggnog_raw_ko"], frame["eggnog_bit_score"], frame["eggnog_evalue"])
-    for index, (gene_id, raw_kos, bit_score, e_value) in enumerate(hits):
-        kos = parse_kos(raw_kos)
-        if not (_finite(bit_score) and _finite(e_value)):
-            status = UNKNOWN
-        elif bit_score >= min_bitscore and e_value <= max_evalue:
-            status = THRESHOLD_PASSING
-        else:
-            status = BELOW_THRESHOLD
-        source = {"group": f"en_row{index}", "is_multi": len(kos) > 1, "status": status}
-        for ko in kos:
-            sources_by_hit.setdefault((gene_id, ko), []).append(source)
-            rows.append({
-                "gene_id": gene_id, "ko": ko, "original_status": status,
-                "bit_score": bit_score, "e_value": e_value,
-            })
-    if not rows:
+    bit_scores, e_values = _finite_values(frame["eggnog_bit_score"]), _finite_values(frame["eggnog_evalue"])
+    known = (bit_scores.notna() & e_values.notna()).to_numpy()
+    passing = (bit_scores.ge(min_bitscore) & e_values.le(max_evalue)).to_numpy()
+    status = np.select([known & passing, known], [THRESHOLD_PASSING, BELOW_THRESHOLD], UNKNOWN).astype(object)
+    hits = pd.DataFrame({
+        "gene_id": frame["gene_id"].to_numpy(), "ko": _kos_per_row(frame["eggnog_raw_ko"]).to_numpy(),
+        "original_status": status, "bit_score": frame["eggnog_bit_score"].to_numpy(),
+        "e_value": frame["eggnog_evalue"].to_numpy(), "_row": np.arange(len(frame)),
+    })
+    # Every input row is one seed source. A row naming several KOs is a
+    # multi-KO seed group, disambiguated later; all sources of a gene/KO are kept.
+    sources = [{"group": f"en_row{index}", "is_multi": len(kos) > 1, "status": row_status}
+               for index, (kos, row_status) in enumerate(zip(hits["ko"], hits["original_status"]))]
+    hits = hits.explode("ko")
+    hits = hits[hits["ko"].notna()].reset_index(drop=True)
+    if hits.empty:
         return []
-    frame = _deduplicate(pd.DataFrame(rows), "original_status", ["bit_score", "e_value"], [False, True])
+    sources_by_hit = {}
+    for gene_id, ko, index in zip(hits["gene_id"], hits["ko"], hits["_row"]):
+        sources_by_hit.setdefault((gene_id, ko), []).append(sources[index])
+    hits = hits.drop(columns="_row")
+    frame = _deduplicate(hits, "original_status", ["bit_score", "e_value"], [False, True])
     records = []
     for row in frame.to_dict("records"):
         sources = sources_by_hit[(row["gene_id"], row["ko"])]
@@ -819,15 +840,11 @@ def export_tables(
             continue
         path = Path(destination).expanduser().resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
-        exported = pd.DataFrame({column: _export_column(frame[column]) for column in frame.columns})
-        exported.to_csv(path, sep="\t", index=False)
-
-
-def _export_column(values: pd.Series) -> pd.Series:
-    if pd.api.types.is_float_dtype(values):
-        # astype(str) formats each float with str(), matching the summary text.
-        return values.astype(str).where(values.notna(), "-")
-    return values.fillna("-")
+        # Float columns are written with str() of each value, as the historical
+        # Series.astype(str) export did, and missing values as '-'. (numpy's own
+        # array formatting differs for subnormals once a library such as pyhmmer
+        # has enabled flush-to-zero in the process.)
+        write_table(frame, path, na_rep="-", float_format=str)
 
 def integrate_annotations(
     protein_fasta: Optional[Union[str, Path]] = None,
@@ -896,23 +913,25 @@ def integrate_annotations(
             records_by_gene[gid] = []
             gene_ids.append(gid)
         records_by_gene[gid].append(record)
-    dbcan_rows = None
+    dbcan_summary = None
     if dbcan_tsv is not None:
-        from kolach.methods.dbcan import read_summary
+        from kolach.methods.dbcan import read_summary_table
 
-        dbcan_rows = read_summary(dbcan_tsv)
-        inventory = set(read_fasta_ids(protein_fasta)) if protein_fasta is not None else None
-        for row in dbcan_rows:
-            gid = row["gene_id"]
-            if inventory is not None and gid not in inventory:
-                raise ValueError(f"dbCAN gene ID {gid!r} is absent from the protein FASTA")
+        dbcan_summary = read_summary_table(dbcan_tsv)
+        dbcan_genes = dbcan_summary["gene_id"]
+        if protein_fasta is not None:
+            inventory = set(read_fasta_ids(protein_fasta))
+            absent = ~dbcan_genes.isin(inventory)
+            if absent.any():
+                raise ValueError(f"dbCAN gene ID {dbcan_genes[absent].iloc[0]!r} is absent from the protein FASTA")
+            # A partial overview would make unsearched genes look like genes without hits.
+            if len(dbcan_summary) != len(inventory):
+                raise ValueError(f"dbCAN overview covers {len(dbcan_summary)} of {len(inventory)} "
+                                 "protein FASTA genes; rerun dbCAN on this FASTA")
+        for gid in dbcan_genes:
             if gid not in records_by_gene:
                 records_by_gene[gid] = []
                 gene_ids.append(gid)
-        # A partial overview would make unsearched genes look like genes without hits.
-        if inventory is not None and len(dbcan_rows) != len(inventory):
-            raise ValueError(f"dbCAN overview covers {len(dbcan_rows)} of {len(inventory)} "
-                             "protein FASTA genes; rerun dbCAN on this FASTA")
     ko_list = None
     if database_dir:
         directory = Path(database_dir).expanduser().resolve()
@@ -940,20 +959,21 @@ def integrate_annotations(
         "eggnog_ko", "eggnog_candidate_ko", "eggnog_bit_score", "eggnog_evalue",
     ]
     result = pd.DataFrame(summaries, columns=columns)
-    if dbcan_rows is not None:
+    if dbcan_summary is not None:
         from kolach.methods.dbcan import SUMMARY_COLUMNS
 
-        lookup = {row["gene_id"]: row for row in dbcan_rows}
+        # Genes without a dbCAN row (only possible without a FASTA inventory) have no hits.
+        by_gene = dbcan_summary.set_index("gene_id").reindex(gene_ids)
         for column in SUMMARY_COLUMNS:
             default = "0" if column == "dbcan_tools_count" else "-"
-            result[column] = [lookup.get(gid, {}).get(column, default) for gid in gene_ids]
+            result[column] = by_gene[column].fillna(default).to_numpy(dtype=object)
     if dbcan_evidence_tsv is not None:
         from kolach.methods.dbcan import COMBINED_EVIDENCE_NAMES, read_evidence
 
         dbcan_audit = []
         levels = dict(zip(result.gene_id, result.consensus_level))
         feature_types = {"hmm": "cazy_family", "dbCANsub": "cazy_subfamily", "diamond": "cazy_alignment"}
-        for record in read_evidence(dbcan_evidence_tsv, [row["gene_id"] for row in dbcan_rows]):
+        for record in read_evidence(dbcan_evidence_tsv, list(dbcan_genes)):
             row = {COMBINED_EVIDENCE_NAMES.get(column, column): value for column, value in record.items()}
             row.update(
                 method="dbcan", dbcan_method=record["method"], ko="-",
@@ -963,11 +983,12 @@ def integrate_annotations(
             )
             dbcan_audit.append(row)
         # Summary and evidence must come from the same dbCAN run.
-        found = {gid: set() for gid in lookup}
+        overview_methods = dict(zip(dbcan_genes, dbcan_summary["dbcan_methods"]))
+        found = {gid: set() for gid in overview_methods}
         for row in dbcan_audit:
             found[row["gene_id"]].add(row["dbcan_method"])
         for gid, methods in found.items():
-            if (";".join(sorted(methods)) or "-") != lookup[gid]["dbcan_methods"]:
+            if (";".join(sorted(methods)) or "-") != overview_methods[gid]:
                 raise ValueError(f"dbCAN evidence and overview disagree on methods for {gid!r}")
         extra_columns = ["dbcan_feature_type", *COMBINED_EVIDENCE_NAMES.values(), "dbcan_method"]
         evidence_df = pd.DataFrame([*audit, *dbcan_audit], columns=[*EVIDENCE_COLUMNS, *extra_columns])
