@@ -11,10 +11,12 @@ import math
 from pathlib import Path
 import re
 
-import pandas as pd
+import polars as pl
 
 from kolach.methods.graftm import MARKER_FEATURES, PLACEMENTS_FILE
-from kolach.tables import parse_distinct, raise_first_problem, read_table, write_records
+from kolach.tables import (
+    lookup, parse_distinct, raise_first_problem, read_table, repeated_rows, require_columns, write_records,
+)
 
 from . import cazy as cazy_rules
 from .evaluate import DATA_DIR, evaluate_pathway, load_rules
@@ -128,22 +130,22 @@ def read_annotations(annotation_table, ko_column="accepted_ko", genome_id=None,
     return _genome_genes(read_table(annotation_table), ko_column, genome_id, genome_column, gene_genome_map)
 
 
-def _genome_genes(annotations: pd.DataFrame, ko_column, genome_id, genome_column, gene_genome_map) -> dict:
+def _genome_genes(annotations: pl.DataFrame, ko_column, genome_id, genome_column, gene_genome_map) -> dict:
     """Validate an annotation table and convert it to the evaluator's genome -> gene -> KO sets.
 
     Genomes appear in the map's order (including mapped genomes without
     annotation rows), then in annotation-row order. Checks run in the order the
     original row-by-row reader applied them, so errors are unchanged.
     """
-    columns = list(annotations.columns)
+    columns = annotations.columns
     if ko_column not in columns:
         raise ValueError(f"Missing KO column {ko_column!r}")
     if sum(value is not None for value in (genome_id, genome_column, gene_genome_map)) > 1:
         raise ValueError("Choose one of genome_id, genome_column or gene_genome_map")
-    genes = annotations.get("gene_id")
+    genes = annotations["gene_id"] if "gene_id" in columns else None
     if gene_genome_map:
         mapping = _read_gene_genome_map(gene_genome_map)
-        known_genomes = list(pd.unique(mapping))
+        known_genomes = list(dict.fromkeys(mapping.values()))
     elif genome_id is not None:
         if not genome_id.strip():
             raise ValueError("Genome ID cannot be empty")
@@ -157,43 +159,43 @@ def _genome_genes(annotations: pd.DataFrame, ko_column, genome_id, genome_column
         raise ValueError("Annotation table requires gene_id (rename the DRAM index column when importing)")
 
     if genome_id is not None:
-        genomes = pd.Series(genome_id, index=annotations.index, dtype=object)
+        genomes = pl.repeat(genome_id, annotations.height, dtype=pl.String, eager=True)
     elif gene_genome_map:
-        genomes = genes.map(mapping)
+        genomes = lookup(genes, mapping)
     else:
         genomes = annotations[genome_column]
     ko_values = annotations[ko_column]
     kos, ko_errors = parse_distinct(ko_values, parse_kos)
     several = [value for value, found in kos.items() if len(found) > 1]
     checks = [
-        (genes.eq("") | genomes.isna() | genomes.eq(""), lambda row: f"Missing gene or genome mapping for {genes[row]!r}"),
-        (pd.DataFrame({"genome": genomes, "gene": genes}).duplicated(),
-         lambda row: f"Duplicate annotation for {genomes[row]}/{genes[row]}"),
-        (ko_values.isin(list(ko_errors)), lambda row: str(ko_errors[ko_values[row]])),
+        ((genes == "") | genomes.is_null() | (genomes == ""),
+         lambda row: f"Missing gene or genome mapping for {genes[row]!r}"),
+        (repeated_rows(genomes, genes), lambda row: f"Duplicate annotation for {genomes[row]}/{genes[row]}"),
+        (ko_values.is_in(list(ko_errors)), lambda row: str(ko_errors[ko_values[row]])),
     ]
     if ko_column == "accepted_ko":
-        checks.append((ko_values.isin(several), lambda row: f"accepted_ko must be a single assignment for "
+        checks.append((ko_values.is_in(several), lambda row: f"accepted_ko must be a single assignment for "
                                                            f"{genes[row]}; alternatives are not confirmed evidence"))
     raise_first_problem(checks)
 
     # The evaluator's nested sets; each gene gets its own set because markers edit them in place.
     result = {genome: {} for genome in known_genomes}
-    for genome, gene, value in zip(genomes, genes, ko_values):
+    for genome, gene, value in zip(genomes.to_list(), genes.to_list(), ko_values.to_list()):
         result.setdefault(genome, {})[gene] = set(kos[value])
     if not result:
         raise ValueError("No genomes to assess")
     return result
 
 
-def _read_gene_genome_map(path) -> pd.Series:
+def _read_gene_genome_map(path) -> dict[str, str]:
     """gene -> genome, as written; an empty or repeated gene ID is an error."""
     table = read_table(path)
     if not {"gene_id", "genome"} <= set(table.columns):
         raise ValueError("Gene/genome map requires gene_id and genome columns")
     genes, genomes = table["gene_id"], table["genome"]
-    if (genes.eq("") | genomes.eq("") | genes.duplicated()).any():
+    if ((genes == "") | (genomes == "") | genes.is_duplicated()).any():
         raise ValueError("Empty or duplicate gene ID in gene/genome map")
-    return pd.Series(genomes.to_numpy(), index=genes.to_numpy(), name="genome")
+    return dict(zip(genes, genomes))
 
 
 def add_markers(genomes: dict, marker_table) -> None:
@@ -211,16 +213,16 @@ def add_markers(genomes: dict, marker_table) -> None:
     _add_markers(genomes, read_table(marker_table))
 
 
-def _add_markers(genomes: dict, markers: pd.DataFrame) -> None:
+def _add_markers(genomes: dict, markers: pl.DataFrame) -> None:
     columns = set(markers.columns)
     if not {"gene_id", "feature"} <= columns:
         raise ValueError("Marker table requires gene_id and feature columns")
-    refined, excluded = markers, markers.iloc[0:0]
+    refined, excluded = markers, markers.clear()
     if "status" in columns:
         # GraftM placed these among non-target homologues (e.g. sHMO, NO
         # dismutase): the gate KO is removed from the gene's evidence.
-        excluded = markers[markers["status"] == "excluded"]
-        refined = markers[markers["status"] == "refined"]
+        excluded = markers.filter(pl.col("status") == "excluded")
+        refined = markers.filter(pl.col("status") == "refined")
     locations = {}
     for genome, genes in genomes.items():
         for gene in genes:
@@ -233,10 +235,10 @@ def _add_markers(genomes: dict, markers: pd.DataFrame) -> None:
         return candidates[0]
 
     def column(rows, name):
-        return rows[name] if name in columns else [None] * len(rows)
+        return rows[name].to_list() if name in columns else [None] * rows.height
 
     updates = {}
-    for gene, name, genome in zip(refined["gene_id"], refined["feature"], column(refined, "genome")):
+    for gene, name, genome in zip(column(refined, "gene_id"), column(refined, "feature"), column(refined, "genome")):
         genome = marker_genome(gene, genome)
         name = name.removeprefix("marker:")
         feature = MARKER_IDS.get(name, name)
@@ -246,7 +248,8 @@ def _add_markers(genomes: dict, markers: pd.DataFrame) -> None:
         if any(len(old) == len(feature) == 7 and old[:6] == feature[:6] and old != feature for old in previous):
             raise ValueError(f"Conflicting refinements for {gene}: {previous} and {feature}")
         previous.add(feature)
-    for gene, genome, gate_ko in zip(excluded["gene_id"], column(excluded, "genome"), column(excluded, "gate_ko")):
+    for gene, genome, gate_ko in zip(column(excluded, "gene_id"), column(excluded, "genome"),
+                                     column(excluded, "gate_ko")):
         genome = marker_genome(gene, genome)
         if not gate_ko:
             raise ValueError("Excluded marker rows need a gate_ko column")
@@ -261,26 +264,27 @@ def _add_markers(genomes: dict, markers: pd.DataFrame) -> None:
 def read_product(path) -> tuple[list[str], dict]:
     """Import an existing refined Boolean matrix, preserving its genome order."""
     table = read_table(path)
-    columns = list(table.columns)
+    columns = table.columns
     genome_column = "genome" if "genome" in columns else "#genome"
     if genome_column not in columns:
         raise ValueError("Product requires genome or #genome column")
     names = [column for column in columns if column != genome_column]
     genomes = table[genome_column]
     # Each distinct cell text is parsed once.
-    calls, errors = parse_distinct(table[names].stack() if names else pd.Series(dtype=object), parse_bool)
+    cells = pl.concat([table[name] for name in names]) if names else pl.Series(dtype=pl.String)
+    calls, errors = parse_distinct(cells, parse_bool)
 
     def bad_cell(name):
-        return lambda row: str(errors[table.at[row, name]])
+        return lambda row: str(errors[table[name][row]])
 
     # A row's genome is checked before its cells, which are checked in column order.
-    checks = [(genomes.eq("") | genomes.duplicated(), lambda row: "Empty or duplicate genome in product")]
+    checks = [((genomes == "") | ~genomes.is_first_distinct(), lambda row: "Empty or duplicate genome in product")]
     for name in names:
-        checks.append((table[name].isin(list(errors)), bad_cell(name)))
+        checks.append((table[name].is_in(list(errors)), bad_cell(name)))
     raise_first_problem(checks)
-    parsed = pd.DataFrame({name: table[name].map(calls).astype(bool) for name in names}, index=table.index)
+    parsed = pl.DataFrame({name: lookup(table[name], calls, dtype=pl.Boolean) for name in names})
     # One fresh dictionary per genome (callers add CAZy columns to them).
-    by_row = parsed.to_dict("records") if names else [{} for _ in genomes]
+    by_row = parsed.to_dicts() if names else [{} for _ in range(table.height)]
     return names, dict(zip(genomes, by_row))
 
 
@@ -302,26 +306,31 @@ def marker_summary(marker_table, genomes: dict) -> tuple[dict, dict]:
     return _marker_summary(read_table(marker_table), genomes)
 
 
-def _marker_summary(markers: pd.DataFrame, genomes: dict) -> tuple[dict, dict]:
+def _marker_summary(markers: pl.DataFrame, genomes: dict) -> tuple[dict, dict]:
     counts = {genome: dict.fromkeys(GRAFTM_STATUSES, 0) for genome in genomes}
     unrefined = {genome: set() for genome in genomes}
-    if "status" not in markers.columns or markers.empty:
+    if "status" not in markers.columns or markers.is_empty():
         return counts, unrefined
-    gene_genome = pd.Series({gene: genome for genome, genes in genomes.items() for gene in genes}, dtype=object)
-    status = markers["status"]
-    # A row's own genome, or else the genome its gene was annotated in.
-    genome = markers["genome"] if "genome" in markers.columns else pd.Series("", index=markers.index)
-    genome = genome.where(genome.ne(""), markers["gene_id"].map(gene_genome))
-    counted = genome.isin(list(counts)) & status.isin(GRAFTM_STATUSES)
-    for (genome_name, status_name), count in markers[counted].groupby([genome[counted], status[counted]]).size().items():
-        counts[genome_name][status_name] = int(count)
+    require_columns(markers, ["gene_id"])
+    gene_genome = {gene: genome for genome, genes in genomes.items() for gene in genes}
 
-    decided = set(markers.loc[status.isin(("refined", "superseded", "excluded")), "gene_id"])
-    gate_ko = markers["gate_ko"] if "gate_ko" in markers.columns else pd.Series("", index=markers.index)
-    source = markers["gate_source"] if "gate_source" in markers.columns else pd.Series("accepted", index=markers.index)
-    undecided = (counted & status.isin(("unresolved", "not_placed")) & gate_ko.ne("")
-                 & source.eq("accepted") & ~markers["gene_id"].isin(decided))
-    for genome_name, ko in zip(genome[undecided], gate_ko[undecided]):
+    def column(name, default):
+        return pl.col(name) if name in markers.columns else pl.lit(default, pl.String)
+
+    # A row's own genome, or else the genome its gene was annotated in.
+    own_genome = column("genome", "")
+    rows = markers.select(
+        "gene_id", "status", gate_ko=column("gate_ko", ""), gate_source=column("gate_source", "accepted"),
+        genome=pl.when(own_genome != "").then(own_genome)
+                 .otherwise(lookup(markers["gene_id"], gene_genome, dtype=pl.String)))
+    counted = rows.filter(pl.col("genome").is_in(list(counts)) & pl.col("status").is_in(GRAFTM_STATUSES))
+    for genome_name, status_name, count in counted.group_by("genome", "status").len().iter_rows():
+        counts[genome_name][status_name] = count
+
+    decided = rows.filter(pl.col("status").is_in(("refined", "superseded", "excluded")))["gene_id"]
+    undecided = counted.filter(pl.col("status").is_in(("unresolved", "not_placed")) & (pl.col("gate_ko") != "")
+                               & (pl.col("gate_source") == "accepted") & ~pl.col("gene_id").is_in(decided))
+    for genome_name, ko in undecided.select("genome", "gate_ko").iter_rows():
         unrefined[genome_name].add(ko)
     return counts, unrefined
 

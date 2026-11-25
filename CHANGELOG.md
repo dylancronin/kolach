@@ -4,6 +4,12 @@
 
 ### Changed
 
+- Table reading and processing use polars instead of pandas (`kolach.tables`,
+  compare, specialisation, CAZy, dbCAN, GraftM, KOfam, DeepKOALA conversion);
+  integration and pathway annotation keep pandas. Outputs, error messages and
+  public return types are unchanged (`tests/polars_migration_validation/`).
+  Against pandas, a million-row `kolach compare` is 33% faster but peaks at
+  about twice the memory.
 - Table reading, writing and bulk processing use pandas throughout
   (`kolach.tables`). Every table is still checked for duplicate or missing
   column names and records of the wrong width (a streaming `csv` pass) and

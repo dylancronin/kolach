@@ -24,9 +24,9 @@ import csv
 from pathlib import Path
 import re
 
-import pandas as pd
+import polars as pl
 
-from kolach.tables import parse_distinct, raise_first_problem, read_table, write_records
+from kolach.tables import lookup, parse_distinct, raise_first_problem, read_table, require_columns, write_records
 
 from .evaluate import DATA_DIR
 
@@ -200,21 +200,22 @@ def read_gene_pairs(annotation_table, gene_genomes: dict, genomes=()) -> dict:
     return gene_pairs_by_genome(read_table(annotation_table), gene_genomes, genomes)
 
 
-def gene_pairs_by_genome(annotations: pd.DataFrame, gene_genomes: dict, genomes=()) -> dict:
+def gene_pairs_by_genome(annotations: pl.DataFrame, gene_genomes: dict, genomes=()) -> dict:
     """{genome: {gene: pairs}} from an annotation table already read with `read_table`."""
     if "dbcan_family_ec" not in annotations.columns:
         raise ValueError("Annotation table has no dbcan_family_ec column; run annotation with dbCAN")
     result = {genome: {} for genome in {*genomes, *gene_genomes.values()}}
-    if annotations.empty:
+    if annotations.is_empty():
         return result
+    require_columns(annotations, ["gene_id"])
     genes, values = annotations["gene_id"], annotations["dbcan_family_ec"]
-    owners = genes.map(pd.Series(gene_genomes, dtype=object))
+    owners = lookup(genes, gene_genomes, dtype=pl.String)
     pairs, errors = parse_distinct(values, gene_pairs)
     raise_first_problem([
-        (owners.isna(), lambda row: f"Gene {genes[row]!r} has no genome"),
-        (values.isin(list(errors)), lambda row: str(errors[values[row]])),
+        (owners.is_null(), lambda row: f"Gene {genes[row]!r} has no genome"),
+        (values.is_in(list(errors)), lambda row: str(errors[values[row]])),
     ])
-    for genome, gene, value in zip(owners, genes, values):
+    for genome, gene, value in zip(owners.to_list(), genes.to_list(), values.to_list()):
         result[genome][gene] = set(pairs[value])
     return result
 

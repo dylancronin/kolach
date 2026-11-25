@@ -12,8 +12,6 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from kolach.tables import write_table
-
 KO_REGEX = re.compile(r"\bK\d{5}\b")
 _KO_DELIMITERS = re.compile(r"[,+;\s|]+")
 
@@ -844,7 +842,8 @@ def export_tables(
         # Series.astype(str) export did, and missing values as '-'. (numpy's own
         # array formatting differs for subnormals once a library such as pyhmmer
         # has enabled flush-to-zero in the process.)
-        write_table(frame, path, na_rep="-", float_format=str)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            frame.to_csv(handle, sep="\t", index=False, lineterminator="\n", na_rep="-", float_format=str)
 
 def integrate_annotations(
     protein_fasta: Optional[Union[str, Path]] = None,
@@ -917,13 +916,14 @@ def integrate_annotations(
     if dbcan_tsv is not None:
         from kolach.methods.dbcan import read_summary_table
 
-        dbcan_summary = read_summary_table(dbcan_tsv)
-        dbcan_genes = dbcan_summary["gene_id"]
+        # The overview is read with Kolach's (polars) table reader; integration works in pandas.
+        dbcan_summary = pd.DataFrame(read_summary_table(dbcan_tsv).to_dict(as_series=False), dtype=object)
+        dbcan_genes = list(dbcan_summary["gene_id"])
         if protein_fasta is not None:
             inventory = set(read_fasta_ids(protein_fasta))
-            absent = ~dbcan_genes.isin(inventory)
-            if absent.any():
-                raise ValueError(f"dbCAN gene ID {dbcan_genes[absent].iloc[0]!r} is absent from the protein FASTA")
+            absent = [gid for gid in dbcan_genes if gid not in inventory]
+            if absent:
+                raise ValueError(f"dbCAN gene ID {absent[0]!r} is absent from the protein FASTA")
             # A partial overview would make unsearched genes look like genes without hits.
             if len(dbcan_summary) != len(inventory):
                 raise ValueError(f"dbCAN overview covers {len(dbcan_summary)} of {len(inventory)} "
@@ -973,7 +973,7 @@ def integrate_annotations(
         dbcan_audit = []
         levels = dict(zip(result.gene_id, result.consensus_level))
         feature_types = {"hmm": "cazy_family", "dbCANsub": "cazy_subfamily", "diamond": "cazy_alignment"}
-        for record in read_evidence(dbcan_evidence_tsv, list(dbcan_genes)):
+        for record in read_evidence(dbcan_evidence_tsv, dbcan_genes):
             row = {COMBINED_EVIDENCE_NAMES.get(column, column): value for column, value in record.items()}
             row.update(
                 method="dbcan", dbcan_method=record["method"], ko="-",

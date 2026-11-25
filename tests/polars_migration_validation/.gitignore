@@ -1,0 +1,7 @@
+pylib/
+baseline/
+baseline_original/
+work/
+slurm-*.out
+__pycache__/
+userbase/

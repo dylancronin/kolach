@@ -13,10 +13,10 @@ import shutil
 import subprocess
 import tempfile
 
-import pandas as pd
+import polars as pl
 
 from kolach.download import download_atomic
-from kolach.tables import parse_distinct, parse_table, raise_first_problem, scan_table, write_records
+from kolach.tables import lookup, parse_distinct, parse_table, raise_first_problem, scan_table, write_records
 
 VERSION = "5.2.9"
 RELEASE = "db_v5-2-9_5-5-2026"
@@ -85,7 +85,7 @@ def tool_version():
     return VERSION
 
 
-def _read_table(path, required, aliases=None) -> pd.DataFrame:
+def _read_table(path, required, aliases=None) -> pl.DataFrame:
     """All columns as literal text, renamed by `aliases`; required columns and a complete structure are checked.
 
     Duplicate names are checked after renaming, because two source names can
@@ -235,7 +235,7 @@ def parse_outputs(native, gene_ids, id_map=None):
     for method, source in SOURCES.items():
         required = [source.gene, source.feature, source.start, source.end, source.e_value,
                     source.score, *(SUBFAMILY_COLUMNS if method == "dbCANsub" else ())]
-        for row in _read_table(native / source.file, required).to_dict("records"):
+        for row in _read_table(native / source.file, required).to_dicts():
             gene = _restore(to_gene, row[source.gene])
             feature = row[source.feature].removesuffix(".hmm")
             record = {
@@ -251,7 +251,7 @@ def parse_outputs(native, gene_ids, id_map=None):
             evidence.append(record)
     recommended = {}
     overview = _read_table(native / "overview.tsv", ["Gene ID", "#ofTools", "Recommend Results"])
-    for row in overview.to_dict("records"):
+    for row in overview.to_dicts():
         gene = _restore(to_gene, row["Gene ID"])
         if gene in recommended:
             raise ValueError(f"Duplicate overview gene ID: {gene!r}")
@@ -303,23 +303,24 @@ def _tool_count(value):
 
 
 def read_summary(path):
-    return read_summary_table(path).to_dict("records")
+    return read_summary_table(path).to_dicts()
 
 
-def read_summary_table(path) -> pd.DataFrame:
+def read_summary_table(path) -> pl.DataFrame:
     """The gene_id and summary columns of a dbCAN overview, checked row by row in file order."""
-    table = _read_table(path, ["gene_id", *SUMMARY_COLUMNS])[["gene_id", *SUMMARY_COLUMNS]]
+    table = _read_table(path, ["gene_id", *SUMMARY_COLUMNS]).select("gene_id", *SUMMARY_COLUMNS)
     genes, counts, methods = table["gene_id"], table["dbcan_tools_count"], table["dbcan_methods"]
-    tool_counts, errors = parse_distinct(counts, _tool_count)
-    invalid = counts.isin(list(errors))
-    listed = methods.map({value: len(_parts(value)) for value in pd.unique(methods)})
-    disagree = ~invalid & counts.map(tool_counts).ne(listed)
+    tool_counts, errors = parse_distinct(counts, _tool_count)  # counts parse as floats, e.g. "2.0"
+    invalid = counts.is_in(list(errors))
+    listed = lookup(methods, {value: len(_parts(value)) for value in methods.unique().to_list()}, dtype=pl.Float64)
+    # Only valid counts are compared with the methods listed.
+    disagree = ~invalid & (lookup(counts, tool_counts, dtype=pl.Float64) != listed).fill_null(False)
     raise_first_problem([
-        (genes.eq("") | genes.duplicated(), lambda row: f"Empty or duplicate dbCAN gene ID in {path}"),
+        ((genes == "") | ~genes.is_first_distinct(), lambda row: f"Empty or duplicate dbCAN gene ID in {path}"),
         (invalid, lambda row: str(errors[counts[row]])),
         (disagree, lambda row: f"dbCAN tool count disagrees with methods for {genes[row]!r}"),
     ])
-    return table.reset_index(drop=True)
+    return table
 
 
 def read_evidence(path, gene_ids):
@@ -327,10 +328,9 @@ def read_evidence(path, gene_ids):
     table = _read_table(path, EVIDENCE_COLUMNS,
                         aliases={combined: native for native, combined in COMBINED_EVIDENCE_NAMES.items()})
     # A standard Kolach evidence table can be reused without retaining raw files.
-    if len(table) and "dbcan_method" in table.columns:
-        table = table[table["method"] == "dbcan"].copy()
-        table["method"] = table["dbcan_method"]
-    records = table[EVIDENCE_COLUMNS].to_dict("records")
+    if table.height and "dbcan_method" in table.columns:
+        table = table.filter(pl.col("method") == "dbcan").with_columns(method=pl.col("dbcan_method"))
+    records = table.select(EVIDENCE_COLUMNS).to_dicts()
     inventory = set(gene_ids)
     # Evidence records are validated one by one with the checks used for fresh searches.
     for row in records:

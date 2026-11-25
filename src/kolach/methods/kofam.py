@@ -13,7 +13,9 @@ import tarfile
 import tempfile
 from urllib.request import urlopen
 
-from kolach.tables import parse_distinct, raise_first_problem, read_table, write_records
+import polars as pl
+
+from kolach.tables import parse_distinct, raise_first_problem, read_table, require_columns, write_records
 
 REFERENCE = "https://github.com/merenlab/anvio/blob/v9/anvio/metabolism/annotate.py"
 BASE_URL = "https://www.genome.jp/ftp/db/kofam/"
@@ -27,19 +29,19 @@ def read_profiles(path):
         raise ValueError("No KOfam profiles with numeric thresholds found")
     table = read_table(path, encoding="utf-8")
     profiles = {}
-    if not table.empty:
+    if not table.is_empty():
+        require_columns(table, ["threshold", "score_type"])
         # anvi'o's default excludes KOs without thresholds.
-        table = table[table["threshold"] != "-"]
+        table = table.filter(pl.col("threshold") != "-")
         thresholds, errors = parse_distinct(table["threshold"], float)
-        numbers = table["threshold"].map(thresholds).astype(float)  # NaN where unparsable
-        unusable = ~numbers.map(math.isfinite).astype(bool)
+        finite = [value for value, number in thresholds.items() if math.isfinite(number)]
         raise_first_problem([
-            (table["threshold"].isin(list(errors)), lambda row: str(errors[table.at[row, "threshold"]])),
-            (unusable | ~table["score_type"].isin(["full", "domain"]),
-             lambda row: f"Invalid threshold/score type for {table.at[row, 'knum']}"),
+            (table["threshold"].is_in(list(errors)), lambda row: str(errors[table["threshold"][row]])),
+            (~table["threshold"].is_in(finite) | ~table["score_type"].is_in(["full", "domain"]),
+             lambda row: f"Invalid threshold/score type for {table['knum'][row]}"),
         ])
-        for row, threshold in zip(table.to_dict("records"), numbers.tolist()):
-            profiles[row["knum"]] = {**row, "threshold": threshold}
+        for row in table.to_dicts():
+            profiles[row["knum"]] = {**row, "threshold": thresholds[row["threshold"]]}
     if not profiles:
         raise ValueError("No KOfam profiles with numeric thresholds found")
     return profiles

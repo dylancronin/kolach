@@ -126,7 +126,7 @@ def read_tsv(path) -> tuple[list[str], list[dict[str, str]]]:
     Kept for existing callers; Kolach's own pipelines use `kolach.tables.read_table`.
     """
     frame = read_table(path)
-    return list(frame.columns), frame.to_dict("records")
+    return frame.columns, frame.to_dicts()
 
 
 def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
@@ -134,7 +134,7 @@ def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
     reaction_table = read_table(reactions_file or DATA_DIR / "reactions.tsv")
     reactions = {}
     # Rule rows are parsed one by one: each is an expression with its own validation.
-    for row in reaction_table.to_dict("records"):
+    for row in reaction_table.to_dicts():
         key = (row["pathway"], row["reaction_id"])
         if key in reactions:
             raise ValueError(f"Duplicate reaction: {key}")
@@ -147,7 +147,7 @@ def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
     pathway_table = read_table(pathways_file or DATA_DIR / "pathways.tsv")
     rules = []
     seen = set()
-    for row in pathway_table.to_dict("records"):
+    for row in pathway_table.to_dicts():
         pathway_id = row["pathway"] + "-" + row["subpathway"]
         if pathway_id in seen:
             raise ValueError(f"Duplicate pathway: {pathway_id}")
