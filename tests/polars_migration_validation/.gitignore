@@ -5,3 +5,4 @@ work/
 slurm-*.out
 __pycache__/
 userbase/
+candidate/

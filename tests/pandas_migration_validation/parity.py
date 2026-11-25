@@ -3,7 +3,7 @@
     python tests/pandas_migration_validation/parity.py [scenario ...]
 
 Each scenario runs in a fresh process per implementation (PYTHONPATH set to
-baseline/src or the checkout's src). Every written file must be byte-identical.
+baseline/src or candidate/src). Every written file must be byte-identical.
 The only normalisation is the checkout prefix inside specialisation metadata,
 where bundled data files are recorded by absolute path; their checksums are
 still compared. Results go to work/parity.json.

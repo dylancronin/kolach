@@ -10,11 +10,22 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 WORK = HERE / "work"
 BASELINE_SRC = HERE / "baseline" / "src"
-CANDIDATE_SRC = ROOT / "src"
+# The validated candidate, ba8d27e (git archive, ignored): integrate.py has since been
+# rewritten with a different API, so this checkout's src no longer runs these scenarios.
+CANDIDATE_SRC = HERE / "candidate" / "src"
 SYNCOMM = ROOT / "tests" / "annoguild_validation" / "syncomm"
 SYNCOMM_OUT = SYNCOMM / "kolach_output"
 KEGG_DB = Path("/fs/scratch/PDS0325/Cronin/kolach-db")
 PYTHON = os.environ.get("KOLACH_PYTHON", "/fs/ess/PDS0325/bioinformatic_tools/miniforge3/envs/kolach/bin/python")
+
+
+def verify_source():
+    """A missing archive must fail before the shared editable installation can serve as a baseline."""
+    import kolach
+
+    expected = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0]) / "kolach" / "__init__.py"
+    if Path(kolach.__file__).resolve() != expected.resolve():
+        raise RuntimeError(f"Expected {expected}, imported {kolach.__file__}. See RESULTS.md for archive setup.")
 
 
 def peak_memory_mib() -> float:

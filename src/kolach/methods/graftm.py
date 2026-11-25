@@ -29,7 +29,9 @@ import tempfile
 import polars as pl
 
 from kolach.download import download_atomic
-from kolach.tables import check_shape, parse_table, read_table, scan_table, unique_values, write_records
+from kolach.tables import (
+    check_shape, open_text, parse_table, read_table, scan_table, unique_values, write_records,
+)
 
 # Package name -> KO whose proteins it is allowed to classify.
 PACKAGES = {
@@ -231,10 +233,8 @@ def gate_genes(annotation_table) -> dict:
 
 def read_fasta(path, wanted) -> dict:
     """Sequences for `wanted` IDs (first header token, as in integration)."""
-    from kolach.integrate import _open_text
-
     sequences, name, chunks = {}, None, []
-    with _open_text(Path(path)) as handle:
+    with open_text(Path(path)) as handle:
         for line in handle:
             if line.startswith(">"):
                 if name in wanted:

@@ -84,16 +84,17 @@ def main():
     enriched = integrate_annotations(**kwargs, dbcan_tsv=summary_path,
                                      dbcan_evidence_tsv=kolach / "dbcan_evidence.tsv",
                                      output_tsv=kolach / "kolach_annotations_with_ko.tsv")
-    import pandas as pd
-    pd.testing.assert_frame_equal(baseline, enriched[baseline.columns])
-    combined_evidence = enriched.attrs["evidence"]
-    ko_evidence = combined_evidence[combined_evidence.method != "dbcan"][baseline.attrs["evidence"].columns]
-    pd.testing.assert_frame_equal(baseline.attrs["evidence"], ko_evidence.reset_index(drop=True), check_dtype=False)
-    domains = combined_evidence[combined_evidence.method == "dbcan"]
-    assert canonical(domains["dbcan_source_row"].tolist()) == canonical([row["source_row"] for row in evidence])
+    import polars as pl
+    from polars.testing import assert_frame_equal
+    assert_frame_equal(baseline.summary, enriched.summary.select(baseline.summary.columns))
+    combined_evidence = enriched.evidence
+    ko_evidence = combined_evidence.filter(pl.col("method") != "dbcan").select(baseline.evidence.columns)
+    assert_frame_equal(baseline.evidence, ko_evidence)
+    domains = combined_evidence.filter(pl.col("method") == "dbcan")
+    assert canonical(domains["dbcan_source_row"].to_list()) == canonical([row["source_row"] for row in evidence])
     import re
-    pairs = {(r.gene_id, ko) for r in enriched.itertuples()
-             for ko in re.findall(r"K\d{5}", r.accepted_ko + ";" + r.alternative_kos)}
+    pairs = {(row["gene_id"], ko) for row in enriched.summary.iter_rows(named=True)
+             for ko in re.findall(r"K\d{5}", row["accepted_ko"] + ";" + row["alternative_kos"])}
     reference_pairs = {(r["gene_id"], r["ko"]) for r in read(validation / "anvio_gene_ko.tsv")}
     assert reference_pairs <= pairs
     report["ko_columns_and_evidence_unchanged"] = True

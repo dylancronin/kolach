@@ -18,7 +18,7 @@ export PYTHONUSERBASE=$PWD/userbase
 if [ -z "${TASKS:-}" ]; then
   "$PYTHON" parity.py
   # The full unit suite on the polars tree (also the Snakemake tests, which need PYTHONUSERBASE).
-  (cd ../.. && PATH=/fs/ess/PDS0325/bioinformatic_tools/miniforge3/envs/kolach/bin:$PATH PYTHONPATH=$PWD/src \
+  (cd candidate && PATH=/fs/ess/PDS0325/bioinformatic_tools/miniforge3/envs/kolach/bin:$PATH PYTHONPATH=$PWD/src \
      "$PYTHON" -m unittest discover -s tests 2>&1 | tail -3)
 fi
 exec "$PYTHON" benchmark.py --repeats "${REPEATS:-5}" ${TASKS:+--tasks $TASKS}

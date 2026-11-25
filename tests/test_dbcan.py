@@ -12,7 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import pandas as pd
+import polars as pl
+from polars.testing import assert_frame_equal
 
 from kolach.integrate import integrate_annotations
 from kolach.methods import dbcan
@@ -151,18 +152,18 @@ class TestDbcan(unittest.TestCase):
                          "001\tK00001\trescued\t80\t1e-7\t100\tfull\n")
         baseline = integrate_annotations(protein_fasta=self.fasta, kofam_tsv=kofam)
         enriched = integrate_annotations(protein_fasta=self.fasta, kofam_tsv=kofam, dbcan_tsv=self.summary())
-        pd.testing.assert_frame_equal(baseline, enriched[baseline.columns])
-        pd.testing.assert_frame_equal(baseline.attrs["evidence"], enriched.attrs["evidence"])
-        self.assertEqual(enriched.iloc[0]["gene_id"], "001")
-        self.assertEqual(enriched.iloc[0]["dbcan_id"], "GH13;GH5")
+        assert_frame_equal(baseline.summary, enriched.summary.select(baseline.summary.columns))
+        assert_frame_equal(baseline.evidence, enriched.evidence)
+        self.assertEqual(enriched.summary.row(0, named=True)["gene_id"], "001")
+        self.assertEqual(enriched.summary.row(0, named=True)["dbcan_id"], "GH13;GH5")
 
     def test_dbcan_only_and_union_inventory(self):
         table = self.summary()
         result = integrate_annotations(dbcan_tsv=table)
-        self.assertEqual(list(result.gene_id), ["001", "empty"])
-        self.assertEqual(set(result.accepted_ko), {"-"})
-        self.assertEqual(set(result.consensus_level), {"unannotated"})
-        self.assertTrue(result.attrs["evidence"].empty)
+        self.assertEqual(result.summary["gene_id"].to_list(), ["001", "empty"])
+        self.assertEqual(set(result.summary["accepted_ko"]), {"-"})
+        self.assertEqual(set(result.summary["consensus_level"]), {"unannotated"})
+        self.assertTrue(result.evidence.is_empty())
         fasta = self.root / "other.faa"
         fasta.write_text(">other\nAAAA\n")
         with self.assertRaises(ValueError):
@@ -171,8 +172,8 @@ class TestDbcan(unittest.TestCase):
         kofam.write_text("gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\n"
                          "other\tK00001\tthreshold\t110\t1e-20\t100\tfull\n")
         result = integrate_annotations(kofam_tsv=kofam, dbcan_tsv=table)
-        self.assertEqual(list(result.gene_id), ["other", "001", "empty"])
-        self.assertEqual(result.iloc[0]["dbcan_tools_count"], "0")
+        self.assertEqual(result.summary["gene_id"].to_list(), ["other", "001", "empty"])
+        self.assertEqual(result.summary.row(0, named=True)["dbcan_tools_count"], "0")
 
     def test_duplicate_summary_rejected(self):
         table = self.summary()
@@ -225,35 +226,35 @@ class TestDbcan(unittest.TestCase):
         baseline = integrate_annotations(protein_fasta=self.fasta, kofam_tsv=kofam)
         result = integrate_annotations(protein_fasta=self.fasta, kofam_tsv=kofam, dbcan_tsv=summary,
                                        dbcan_evidence_tsv=evidence, output_tsv=self.root / "combined.tsv")
-        pd.testing.assert_frame_equal(baseline, result[baseline.columns])
-        audit = result.attrs["evidence"]
-        ko = audit[audit.method != "dbcan"][baseline.attrs["evidence"].columns].reset_index(drop=True)
-        pd.testing.assert_frame_equal(baseline.attrs["evidence"], ko, check_dtype=False)
-        domains = audit[audit.method == "dbcan"]
-        self.assertEqual(len(domains), 5)
-        self.assertEqual(set(domains.ko), {"-"})
-        self.assertEqual(set(domains.cross_method_status), {"supplementary"})
-        self.assertEqual(set(domains.dbcan_source_row), {row["source_row"] for row in records})
-        self.assertEqual(set(domains.dbcan_feature_type), {"cazy_family", "cazy_subfamily", "cazy_alignment"})
-        extra_columns = set(audit.columns) - set(baseline.attrs["evidence"].columns)
+        assert_frame_equal(baseline.summary, result.summary.select(baseline.summary.columns))
+        audit = result.evidence
+        ko = audit.filter(pl.col("method") != "dbcan").select(baseline.evidence.columns)
+        assert_frame_equal(baseline.evidence, ko)
+        domains = audit.filter(pl.col("method") == "dbcan")
+        self.assertEqual(domains.height, 5)
+        self.assertEqual(set(domains["ko"]), {"-"})
+        self.assertEqual(set(domains["cross_method_status"]), {"supplementary"})
+        self.assertEqual(set(domains["dbcan_source_row"]), {row["source_row"] for row in records})
+        self.assertEqual(set(domains["dbcan_feature_type"]), {"cazy_family", "cazy_subfamily", "cazy_alignment"})
+        extra_columns = set(audit.columns) - set(baseline.evidence.columns)
         self.assertEqual(extra_columns, {
             "dbcan_feature_type", "dbcan_feature_id", "dbcan_query_start", "dbcan_query_end",
             "dbcan_coverage", "dbcan_ec", "dbcan_substrate", "dbcan_method", "dbcan_source_row",
         })
-        self.assertTrue(audit.loc[audit.method != "dbcan", list(extra_columns)].isna().all().all())
+        ko_rows = audit.filter(pl.col("method") != "dbcan").select(sorted(extra_columns))
+        self.assertTrue(all((ko_rows[column] == "-").all() for column in ko_rows.columns))
         roundtrip = integrate_annotations(protein_fasta=self.fasta, kofam_tsv=kofam, dbcan_tsv=summary,
                                           dbcan_evidence_tsv=self.root / "kolach_evidence.tsv")
-        pd.testing.assert_frame_equal(result, roundtrip)
-        pd.testing.assert_frame_equal(audit, roundtrip.attrs["evidence"])
+        assert_frame_equal(result.summary, roundtrip.summary)
+        assert_frame_equal(audit, roundtrip.evidence)
         # Previously exported combined tables remain readable after the rename.
-        legacy = audit.rename(columns={
-            column: column.removeprefix("dbcan_") for column in extra_columns if column != "dbcan_method"
-        })
+        legacy = audit.rename({column: column.removeprefix("dbcan_") for column in extra_columns
+                               if column != "dbcan_method"})
         legacy_path = self.root / "legacy_evidence.tsv"
-        legacy.to_csv(legacy_path, sep="\t", index=False, na_rep="-")
+        legacy.write_csv(legacy_path, separator="\t")
         legacy_result = integrate_annotations(protein_fasta=self.fasta, kofam_tsv=kofam, dbcan_tsv=summary,
                                               dbcan_evidence_tsv=legacy_path)
-        pd.testing.assert_frame_equal(audit, legacy_result.attrs["evidence"])
+        assert_frame_equal(audit, legacy_result.evidence)
         with self.assertRaisesRegex(ValueError, "overview"):
             integrate_annotations(dbcan_evidence_tsv=evidence)
         for column, value in [("gene_id", "unknown"), ("method", "unknown"), ("query_start", "0")]:
@@ -269,9 +270,9 @@ class TestDbcan(unittest.TestCase):
         dbcan.write_table(evidence, dbcan.EVIDENCE_COLUMNS, [])
         result = integrate_annotations(protein_fasta=self.fasta, dbcan_tsv=self.summary(),
                                        dbcan_evidence_tsv=evidence, output_tsv=self.root / "combined.tsv")
-        self.assertEqual(list(result.gene_id), ["001", "empty"])
-        self.assertTrue(result.attrs["evidence"].empty)
-        self.assertEqual(set(result.dbcan_tools_count), {"0"})
+        self.assertEqual(result.summary["gene_id"].to_list(), ["001", "empty"])
+        self.assertTrue(result.evidence.is_empty())
+        self.assertEqual(set(result.summary["dbcan_tools_count"]), {"0"})
         self.assertIn("dbcan_feature_id", (self.root / "kolach_evidence.tsv").read_text().splitlines()[0])
         self.assertEqual(dbcan.read_evidence(self.root / "kolach_evidence.tsv", ["001", "empty"]), [])
 
