@@ -9,7 +9,9 @@ returns both tables with the same text and missing-value marker as the TSVs.
 
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import groupby, islice
 import math
+from operator import itemgetter
 from pathlib import Path
 import re
 from typing import NamedTuple, Optional, Union
@@ -775,8 +777,9 @@ def _gene_summary(decisions: pl.DataFrame, tool_hits: dict[str, pl.DataFrame]) -
 
 
 def _evidence_text(hits: pl.DataFrame) -> pl.DataFrame:
-    """Format evidence metrics and preserve the TSV spelling of boolean values."""
-    return hits.with_columns(
+    """Format one tool's evidence while its numeric columns retain their input types."""
+    evidence = hits.select(name for name in EVIDENCE_COLUMNS if name in hits.columns)
+    return evidence.with_columns(
         *(_float_text(hits[name]).alias(name) for name, dtype in HIT_SCHEMA.items()
           if dtype == pl.Float64 and name in EVIDENCE_COLUMNS),
         eggnog_shared_seed_hit=pl.col("eggnog_shared_seed_hit").cast(pl.String).str.to_titlecase(),
@@ -839,14 +842,32 @@ def _kofam_definitions(hits: pl.DataFrame) -> dict[str, str]:
 def _decide_genes(hits, gene_ids, active_tools, eggnog_filter_multi, conflict_strategy, master_definitions):
     """Return one decision per gene and one cross-method status per input hit."""
     evidence_definitions = _kofam_definitions(hits)
-    records_by_gene: dict[str, list[dict]] = {}
-    for record in hits.select("hit", "gene_id", "method", "ko", "original_status", "eggnog_sources").iter_rows(
-            named=True):
-        records_by_gene.setdefault(record["gene_id"], []).append(record)
+    # Keep inventory order (including genes without hits) and input hit order within each gene.
+    inventory = pl.DataFrame({"gene_id": gene_ids}, schema={"gene_id": pl.String})
+    ordered = inventory.join(hits.drop("definition"), on="gene_id", how="left", maintain_order="left_right")
 
+    groups = groupby(ordered.iter_rows(named=True), key=itemgetter("gene_id"))
+    # Flush output rows to typed columns in batches, keeping each gene's hits together.
+    batch_size = 8192
+    decision_tables, status_tables = [], []
+    while True:
+        decisions, statuses = _decide_batch(
+            islice(groups, batch_size), active_tools, eggnog_filter_multi, conflict_strategy,
+            master_definitions, evidence_definitions)
+        decision_tables.append(decisions)
+        status_tables.append(statuses)
+        if decisions.height < batch_size:
+            break
+    return pl.concat(decision_tables), pl.concat(status_tables)
+
+
+def _decide_batch(groups, active_tools, eggnog_filter_multi, conflict_strategy, master_definitions,
+                  evidence_definitions):
+    """Resolve whole genes and convert the batch of decision and status rows to columns."""
     decisions, statuses = [], []
-    for gene_id in gene_ids:
-        gene = GeneAnnotation(gene_id, records_by_gene.get(gene_id, []), active_tools)
+    for gene_id, rows in groups:
+        records = [row for row in rows if row["hit"] is not None]
+        gene = GeneAnnotation(gene_id, records, active_tools)
         decide_gene(gene, eggnog_filter_multi, conflict_strategy)
         accepted = {gene.accepted_ko} - {"-"}
         decisions.append((
@@ -952,9 +973,9 @@ def integrate_annotations(
     if eggnog_tsv is not None:
         tool_hits["eggnog"] = eggnog_hits(eggnog_tsv, eggnog_min_bitscore, eggnog_max_evalue)
     active_tools = list(tool_hits)
-    # Keep integral columns exact when the inputs support that type.
-    nonempty = [table for table in tool_hits.values() if table.height]
-    hits = (pl.concat(nonempty, how="vertical_relaxed") if nonempty else _empty_hits()).with_row_index("hit")
+    tables = list(tool_hits.values()) or [_empty_hits()]
+    decision_columns = ["gene_id", "ko", "method", "original_status", "eggnog_sources", "definition"]
+    hits = pl.concat([table.select(decision_columns) for table in tables]).with_row_index("hit")
 
     fasta_ids = read_fasta_ids(protein_fasta) if protein_fasta is not None else None
     gene_ids = list(fasta_ids or [])
@@ -969,7 +990,9 @@ def integrate_annotations(
 
     # 3. Summarise: the gene table, and every hit with its cross-method status.
     summary = _gene_summary(decisions, tool_hits)
-    evidence = _evidence_text(hits).join(statuses, on="hit", how="left").select(EVIDENCE_COLUMNS)
+    # Use the same tool and row order as the decision table when assigning hit IDs.
+    evidence = pl.concat([_evidence_text(table) for table in tables]).with_row_index("hit")
+    evidence = evidence.join(statuses, on="hit", how="left").select(EVIDENCE_COLUMNS)
     if dbcan is not None:
         summary = _add_dbcan_summary(summary, dbcan)
     if dbcan_evidence_tsv is not None:
@@ -983,10 +1006,16 @@ def integrate_annotations(
 
 def write_tables(summary: pl.DataFrame, evidence: pl.DataFrame, output_tsv=None, evidence_tsv=None) -> None:
     """Write the gene table and the evidence table (by default kolach_evidence.tsv beside it)."""
-    if output_tsv and evidence_tsv is None:
-        evidence_tsv = Path(output_tsv).expanduser().resolve().parent / "kolach_evidence.tsv"
-    for frame, destination in [(summary, output_tsv), (evidence, evidence_tsv)]:
-        if destination:
-            path = Path(destination).expanduser().resolve()
+    summary_path = Path(output_tsv).expanduser().resolve() if output_tsv else None
+    if summary_path and evidence_tsv is None:
+        evidence_tsv = summary_path.with_name("kolach_evidence.tsv")
+    evidence_path = Path(evidence_tsv).expanduser().resolve() if evidence_tsv else None
+    if summary_path and evidence_path:
+        if summary_path == evidence_path or (
+            summary_path.exists() and evidence_path.exists() and summary_path.samefile(evidence_path)
+        ):
+            raise ValueError("Summary and evidence must be written to different files")
+    for frame, path in [(summary, summary_path), (evidence, evidence_path)]:
+        if path:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_text_table(frame, path)
