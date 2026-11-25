@@ -76,6 +76,8 @@ class TestCharacterization(unittest.TestCase):
         labels = self._write_tsv("dk.tsv", "name\tpredict_label\ng1\tK00001\n")
         combined = integrate_annotations(eggnog_tsv=eggnog, deepkoala_tsv=labels)
         self.assertEqual(combined.summary["eggnog_bit_score"][0], "9007199254740993.0")
+        eggnog_evidence = combined.evidence.filter(pl.col("method") == "eggnog")
+        self.assertEqual(eggnog_evidence["bit_score"][0], "9007199254740993.0")
 
     def test_parse_and_format_kos(self):
         self.assertEqual(parse_kos("K00001,K00002"), {"K00001", "K00002"})
@@ -343,6 +345,37 @@ class TestCharacterization(unittest.TestCase):
         ev_lines = default_ev.read_text(encoding="utf-8").splitlines()
         self.assertIn("cross_method_status", ev_lines[0])
         self.assertIn("accepted", ev_lines[1])
+
+    def test_summary_and_evidence_need_distinct_destinations(self):
+        output = self.tmp / "kolach_evidence.tsv"
+        with self.assertRaisesRegex(ValueError, "different files"):
+            integrate_annotations(output_tsv=output)
+        self.assertFalse(output.exists())
+
+        output.write_bytes(b"existing output\n")
+        symlink, hardlink = self.tmp / "link.tsv", self.tmp / "hardlink.tsv"
+        symlink.symlink_to(output)
+        hardlink.hardlink_to(output)
+        for evidence in [output, symlink, hardlink]:
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, "different files"):
+                integrate_annotations(output_tsv=output, evidence_tsv=evidence)
+            self.assertEqual(output.read_bytes(), b"existing output\n")
+
+    def test_consensus_across_decision_batches(self):
+        genes = [f"gene_{i}" for i in range(8193)]
+        fasta = self.tmp / "proteins.faa"
+        fasta.write_text("".join(f">{gene}\nM\n" for gene in genes))
+        labels = self._write_tsv("dk.tsv", "name\tpredict_label\n"
+                                 "gene_8192\tK00002\ngene_8191\tK00001\n")
+        eggnog = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\n"
+                                 "gene_8191\tK00001\t100\t0\n")
+        result = integrate_annotations(protein_fasta=fasta, deepkoala_tsv=labels, eggnog_tsv=eggnog)
+        self.assertEqual(result.summary["gene_id"].to_list(), genes)
+        self.assertEqual(result.summary["accepted_ko"].tail(3).to_list(), ["-", "K00001", "K00002"])
+        self.assertEqual(result.evidence.select("gene_id", "method", "consensus_level").rows(), [
+            ("gene_8191", "deepkoala", "unanimous"), ("gene_8191", "eggnog", "unanimous"),
+            ("gene_8192", "deepkoala", "single_tool"),
+        ])
 
     def test_missing_files_raises_filenotfound(self):
         with self.assertRaises(FileNotFoundError):
