@@ -31,6 +31,7 @@ missing keys, first-seen duplicates, KeyError) where polars' own differ.
 from collections import Counter
 import csv
 from dataclasses import dataclass
+import gzip
 from pathlib import Path
 import re
 from typing import Callable, Iterable, Optional
@@ -169,6 +170,14 @@ def check_shape(shape: TableShape, path, *, sep: str = "\t") -> None:
         raise ValueError(f"A row has the wrong number of {kind} fields in {path}")
 
 
+def open_text(path, *, encoding: str = "utf-8", errors: str = "replace"):
+    """A text handle on a file, decompressing it when it is named .gz or .gzip."""
+    path = Path(path)
+    if path.suffix.lower() in (".gz", ".gzip"):
+        return gzip.open(path, "rt", encoding=encoding, errors=errors)
+    return open(path, "r", encoding=encoding, errors=errors)
+
+
 def write_table(frame: pl.DataFrame, destination, *, columns: Optional[list[str]] = None, sep: str = "\t",
                 lineterminator: str = "\n", na_rep: str = "", float_format: Callable = repr) -> None:
     """Write `frame` to a path or an open text handle through `csv.writer`.
@@ -189,6 +198,20 @@ def write_table(frame: pl.DataFrame, destination, *, columns: Optional[list[str]
     writer = csv.writer(destination, delimiter=sep, lineterminator=lineterminator)
     writer.writerow(columns)
     writer.writerows(zip(*texts))
+
+
+def write_text_table(frame: pl.DataFrame, destination) -> None:
+    """Write integration's formatted strings as TSV, leaving empty cells unquoted.
+
+    In a single-column table an empty cell needs quotes to distinguish it
+    from a blank line. Polars already quotes empty strings.
+    """
+    cells = pl.all()
+    if frame.width == 1:
+        frame = frame.with_columns(cells.fill_null(""))
+    else:
+        frame = frame.with_columns(pl.when(cells != "").then(cells))
+    frame.write_csv(destination, separator="\t", line_terminator="\n", quote_style="necessary", null_value="")
 
 
 def _column_text(values: pl.Series, na_rep: str, float_format: Callable) -> list:
@@ -238,6 +261,12 @@ def unique_values(values: pl.Series, parse: Callable) -> dict:
         except ValueError as error:
             parsed[value] = error
     return parsed
+
+
+# The characters Python's str.strip removes; polars' strip_chars() default differs (\x1c-\x1f).
+PYTHON_WHITESPACE = (" \t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680"
+                     "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+                     "\u2028\u2029\u202f\u205f\u3000")
 
 
 def strip(values: pl.Series) -> pl.Series:

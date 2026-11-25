@@ -11,7 +11,7 @@ dependencies = [
     "dbcan==5.2.9",
     "numpy",
     "pandas>=2.0.0",
-    # Table reading and processing (kolach.tables); integration keeps pandas.
+    # Table processing, including integration summary and evidence frames.
     "polars>=1.30,<2",
     # KOfam search (HMMER 3.4 bindings); same pin as dbcan 5.2.9.
     "pyhmmer==0.11.0",

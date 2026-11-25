@@ -76,7 +76,8 @@ def worker(version, directory):
     start = time.perf_counter()
     result = module.integrate_annotations(**paths)
     elapsed = time.perf_counter() - start
-    print(json.dumps({"seconds": elapsed, "peak_rss_mib": peak_rss_mib(), "genes": len(result)}))
+    genes = result.summary.height if version == "new" else len(result)
+    print(json.dumps({"seconds": elapsed, "peak_rss_mib": peak_rss_mib(), "genes": genes}))
 
 
 def main():

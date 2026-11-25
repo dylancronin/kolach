@@ -4,10 +4,21 @@
 
 ### Changed
 
+- KO integration now builds its hit, summary and evidence tables in Polars.
+  Python callers receive an `Integration` named tuple. Use `result.summary`
+  and `result.evidence` for the two Polars DataFrames. Each cell contains
+  its TSV text, including `-` for missing values. The input adapters retain
+  pandas parsing for irregular tool tables and for scores used in cutoff
+  decisions. Integer-only numeric columns can now use float text (`100.0`).
+- Removed the per-record integration helpers `adjudicate_gene`,
+  `annotate_evidence_records`, `build_gene_summary_row`, `disambiguate_eggnog`,
+  `export_tables`, `extract_deepkoala_records`, `extract_eggnog_records`,
+  `extract_kofam_records`, `format_metric_value`, `make_evidence_record`,
+  `read_eggnog_tsv` and `select_kofam_scores`.
 - Table reading and processing use polars instead of pandas (`kolach.tables`,
   compare, specialisation, CAZy, dbCAN, GraftM, KOfam, DeepKOALA conversion);
-  integration and pathway annotation keep pandas. Outputs, error messages and
-  public return types are unchanged (`tests/polars_migration_validation/`).
+  pathway annotation keeps pandas. Validation for that earlier migration is
+  recorded in `tests/polars_migration_validation/`.
   Against pandas, a million-row `kolach compare` is 33% faster but peaks at
   about twice the memory.
 - Table reading, writing and bulk processing use pandas throughout
@@ -56,6 +67,11 @@
 
 ### Corrected
 
+- Integration parses E-values with correct floating-point rounding. For
+  example, an eggNOG hit with E-value `1e-23` now passes an inclusive
+  `1e-23` cutoff when its bit score qualifies. The old parser rounded that
+  input up and rejected the hit. See
+  [integration validation](tests/polars_integrate_validation/RESULTS.md).
 - AnnoGuild substring matching called every rdsrA/rdsrB placement dsrA/dsrB
   and the mmoX outgroup (`Homologues_mmoX`) mmoX, and let one protein be
   refined by several paralogous packages.
