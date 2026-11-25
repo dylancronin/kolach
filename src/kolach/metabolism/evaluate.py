@@ -5,11 +5,12 @@ reactions, numbered reactions inside pathways, and strict signature requirements
 Keeping those scoring policies separate preserves AnnoGuild's original results.
 """
 
-import csv
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 import re
+
+from kolach.tables import read_table
 
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -120,22 +121,20 @@ class PathwayRule:
 
 
 def read_tsv(path) -> tuple[list[str], list[dict[str, str]]]:
-    """Read TSVs without numeric/Boolean coercion or a pandas dependency."""
-    with open(path, encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
-            raise ValueError(f"Missing or duplicate column names in {path}")
-        rows = list(reader)
-        if any(None in row or any(value is None for value in row.values()) for row in rows):
-            raise ValueError(f"A row has the wrong number of TSV fields in {path}")
-        return reader.fieldnames, rows
+    """Read a TSV as (columns, row dictionaries) of literal text, without numeric/Boolean coercion.
+
+    Kept for existing callers; Kolach's own pipelines use `kolach.tables.read_table`.
+    """
+    frame = read_table(path)
+    return list(frame.columns), frame.to_dict("records")
 
 
 def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
     """Load explicit reaction IDs and validate all references before evaluation."""
-    _, rows = read_tsv(reactions_file or DATA_DIR / "reactions.tsv")
+    reaction_table = read_table(reactions_file or DATA_DIR / "reactions.tsv")
     reactions = {}
-    for row in rows:
+    # Rule rows are parsed one by one: each is an expression with its own validation.
+    for row in reaction_table.to_dict("records"):
         key = (row["pathway"], row["reaction_id"])
         if key in reactions:
             raise ValueError(f"Duplicate reaction: {key}")
@@ -145,10 +144,10 @@ def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
             raise ValueError(f"Invalid KO/custom feature in reaction {key}")
         reactions[key] = expression
 
-    _, rows = read_tsv(pathways_file or DATA_DIR / "pathways.tsv")
+    pathway_table = read_table(pathways_file or DATA_DIR / "pathways.tsv")
     rules = []
     seen = set()
-    for row in rows:
+    for row in pathway_table.to_dict("records"):
         pathway_id = row["pathway"] + "-" + row["subpathway"]
         if pathway_id in seen:
             raise ValueError(f"Duplicate pathway: {pathway_id}")

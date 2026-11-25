@@ -4,6 +4,13 @@
 
 ### Changed
 
+- Table reading, writing and bulk processing use pandas throughout
+  (`kolach.tables`). Every table is still checked for duplicate or missing
+  column names and records of the wrong width (a streaming `csv` pass) and
+  read as literal text; outputs, error messages and public return types are
+  unchanged (`tests/pandas_migration_validation/`). Loading a million-row
+  annotation table for `kolach compare` takes 38% less time and 83% less peak
+  memory; integration export is 32% faster.
 - The KOfam search runs HMMER 3.4 through pyhmmer (`pyhmmer==0.11.0`, as
   dbCAN pins) instead of an `hmmsearch` subprocess. Profiles are shared across
   `--threads` cores, so a genome's search is about 3x faster (19.7 to 6.6 min

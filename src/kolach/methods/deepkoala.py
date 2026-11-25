@@ -4,7 +4,6 @@ This module delegates inference and processing directly to the official
 DeepKOALA package (zhaoxi120/deepkoala), managing database downloads from
 GenomeNet and linking them for upstream model loading.
 """
-import csv
 import importlib.util
 import json
 from pathlib import Path
@@ -15,6 +14,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from kolach.download import download_atomic
+from kolach.tables import read_table, write_table
 
 REFERENCE = "https://github.com/zhaoxi120/deepkoala"
 BASE_URL = "https://www.genome.jp/ftp/db/deepkoala/"
@@ -190,6 +190,15 @@ def download_release(directory, selected_release):
     setup_resources_link(directory, selected_release)
 
 
+def csv_to_tsv(csv_path, tsv_path) -> None:
+    """Rewrite DeepKOALA's CSV product as a TSV, cell for cell (an empty product stays empty)."""
+    if Path(csv_path).stat().st_size == 0:
+        Path(tsv_path).write_text("", encoding="utf-8")
+        return
+    table = read_table(csv_path, sep=",", encoding="utf-8")
+    write_table(table, tsv_path)
+
+
 def annotate(args, output_file):
     """Run upstream DeepKOALA inference directly."""
     try:
@@ -236,12 +245,7 @@ def annotate(args, output_file):
             device=getattr(args, "device", "auto"),
         )
 
-        # Convert CSV product to TSV format for kolach standard
-        with open(tmp_csv, "r", encoding="utf-8") as in_f, open(output_path, "w", encoding="utf-8", newline="") as out_f:
-            reader = csv.reader(in_f)
-            writer = csv.writer(out_f, delimiter="\t", lineterminator="\n")
-            for row in reader:
-                writer.writerow(row)
+        csv_to_tsv(tmp_csv, output_path)
 
     finally:
         Path(tmp_csv).unlink(missing_ok=True)

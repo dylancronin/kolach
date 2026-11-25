@@ -24,6 +24,10 @@ import csv
 from pathlib import Path
 import re
 
+import pandas as pd
+
+from kolach.tables import parse_distinct, raise_first_problem, read_table, write_records
+
 from .evaluate import DATA_DIR
 
 # Vendored unchanged from dram-rules src/dram_rules/data/ (MIT).
@@ -193,21 +197,27 @@ def read_gene_pairs(annotation_table, gene_genomes: dict, genomes=()) -> dict:
 
     `genomes` lists every assessed genome, including any without genes.
     """
-    with open(annotation_table, newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        if "dbcan_family_ec" not in (reader.fieldnames or []):
-            raise ValueError("Annotation table has no dbcan_family_ec column; run annotation with dbCAN")
-        result = {genome: {} for genome in {*genomes, *gene_genomes.values()}}
-        for row in reader:
-            genome = gene_genomes.get(row["gene_id"])
-            if genome is None:
-                raise ValueError(f"Gene {row['gene_id']!r} has no genome")
-            result[genome][row["gene_id"]] = gene_pairs(row["dbcan_family_ec"])
+    return gene_pairs_by_genome(read_table(annotation_table), gene_genomes, genomes)
+
+
+def gene_pairs_by_genome(annotations: pd.DataFrame, gene_genomes: dict, genomes=()) -> dict:
+    """{genome: {gene: pairs}} from an annotation table already read with `read_table`."""
+    if "dbcan_family_ec" not in annotations.columns:
+        raise ValueError("Annotation table has no dbcan_family_ec column; run annotation with dbCAN")
+    result = {genome: {} for genome in {*genomes, *gene_genomes.values()}}
+    if annotations.empty:
+        return result
+    genes, values = annotations["gene_id"], annotations["dbcan_family_ec"]
+    owners = genes.map(pd.Series(gene_genomes, dtype=object))
+    pairs, errors = parse_distinct(values, gene_pairs)
+    raise_first_problem([
+        (owners.isna(), lambda row: f"Gene {genes[row]!r} has no genome"),
+        (values.isin(list(errors)), lambda row: str(errors[values[row]])),
+    ])
+    for genome, gene, value in zip(owners, genes, values):
+        result[genome][gene] = set(pairs[value])
     return result
 
 
 def write_details(path, details):
-    with open(Path(path), "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=DETAIL_COLUMNS, delimiter="\t", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(details)
+    write_records(details, Path(path), DETAIL_COLUMNS)

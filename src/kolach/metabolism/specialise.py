@@ -5,17 +5,19 @@ Unassessed evidence and pathway explanations live in separate reports so existin
 analysis scripts can continue to read the original schemas.
 """
 
-import csv
 import hashlib
 import json
 import math
 from pathlib import Path
 import re
 
+import pandas as pd
+
 from kolach.methods.graftm import MARKER_FEATURES, PLACEMENTS_FILE
+from kolach.tables import parse_distinct, raise_first_problem, read_table, write_records
 
 from . import cazy as cazy_rules
-from .evaluate import DATA_DIR, evaluate_pathway, load_rules, read_tsv
+from .evaluate import DATA_DIR, evaluate_pathway, load_rules
 
 
 # KO signatures retain the old thresholds; only the missing comma is corrected.
@@ -123,52 +125,75 @@ def parse_kos(value: str) -> set[str]:
 def read_annotations(annotation_table, ko_column="accepted_ko", genome_id=None,
                      genome_column=None, gene_genome_map=None) -> dict:
     """Build genome -> gene -> feature sets, retaining unannotated genomes."""
-    columns, rows = read_tsv(annotation_table)
+    return _genome_genes(read_table(annotation_table), ko_column, genome_id, genome_column, gene_genome_map)
+
+
+def _genome_genes(annotations: pd.DataFrame, ko_column, genome_id, genome_column, gene_genome_map) -> dict:
+    """Validate an annotation table and convert it to the evaluator's genome -> gene -> KO sets.
+
+    Genomes appear in the map's order (including mapped genomes without
+    annotation rows), then in annotation-row order. Checks run in the order the
+    original row-by-row reader applied them, so errors are unchanged.
+    """
+    columns = list(annotations.columns)
     if ko_column not in columns:
         raise ValueError(f"Missing KO column {ko_column!r}")
     if sum(value is not None for value in (genome_id, genome_column, gene_genome_map)) > 1:
         raise ValueError("Choose one of genome_id, genome_column or gene_genome_map")
-    mapping = {}
-    genomes = {}
+    genes = annotations.get("gene_id")
     if gene_genome_map:
-        map_columns, map_rows = read_tsv(gene_genome_map)
-        if not {"gene_id", "genome"} <= set(map_columns):
-            raise ValueError("Gene/genome map requires gene_id and genome columns")
-        for row in map_rows:
-            if not row["gene_id"] or not row["genome"] or row["gene_id"] in mapping:
-                raise ValueError("Empty or duplicate gene ID in gene/genome map")
-            mapping[row["gene_id"]] = row["genome"]
-            genomes.setdefault(row["genome"], {})
+        mapping = _read_gene_genome_map(gene_genome_map)
+        known_genomes = list(pd.unique(mapping))
     elif genome_id is not None:
         if not genome_id.strip():
             raise ValueError("Genome ID cannot be empty")
-        genomes[genome_id] = {}
+        known_genomes = [genome_id]
     else:
         genome_column = genome_column or "genome"
         if genome_column not in columns:
             raise ValueError("Supply --genome-id, --genome-column or --gene-genome-map")
-    if "gene_id" not in columns:
+        known_genomes = []
+    if genes is None:
         raise ValueError("Annotation table requires gene_id (rename the DRAM index column when importing)")
-    for row in rows:
-        gene = row["gene_id"]
-        if genome_id is not None:
-            genome = genome_id
-        elif gene_genome_map:
-            genome = mapping.get(gene)
-        else:
-            genome = row[genome_column]
-        if not gene or not genome:
-            raise ValueError(f"Missing gene or genome mapping for {gene!r}")
-        genes = genomes.setdefault(genome, {})
-        if gene in genes:
-            raise ValueError(f"Duplicate annotation for {genome}/{gene}")
-        kos = parse_kos(row[ko_column])
-        if ko_column == "accepted_ko" and len(kos) > 1:
-            raise ValueError(f"accepted_ko must be a single assignment for {gene}; alternatives are not confirmed evidence")
-        genes[gene] = kos
-    if not genomes:
+
+    if genome_id is not None:
+        genomes = pd.Series(genome_id, index=annotations.index, dtype=object)
+    elif gene_genome_map:
+        genomes = genes.map(mapping)
+    else:
+        genomes = annotations[genome_column]
+    ko_values = annotations[ko_column]
+    kos, ko_errors = parse_distinct(ko_values, parse_kos)
+    several = [value for value, found in kos.items() if len(found) > 1]
+    checks = [
+        (genes.eq("") | genomes.isna() | genomes.eq(""), lambda row: f"Missing gene or genome mapping for {genes[row]!r}"),
+        (pd.DataFrame({"genome": genomes, "gene": genes}).duplicated(),
+         lambda row: f"Duplicate annotation for {genomes[row]}/{genes[row]}"),
+        (ko_values.isin(list(ko_errors)), lambda row: str(ko_errors[ko_values[row]])),
+    ]
+    if ko_column == "accepted_ko":
+        checks.append((ko_values.isin(several), lambda row: f"accepted_ko must be a single assignment for "
+                                                           f"{genes[row]}; alternatives are not confirmed evidence"))
+    raise_first_problem(checks)
+
+    # The evaluator's nested sets; each gene gets its own set because markers edit them in place.
+    result = {genome: {} for genome in known_genomes}
+    for genome, gene, value in zip(genomes, genes, ko_values):
+        result.setdefault(genome, {})[gene] = set(kos[value])
+    if not result:
         raise ValueError("No genomes to assess")
-    return genomes
+    return result
+
+
+def _read_gene_genome_map(path) -> pd.Series:
+    """gene -> genome, as written; an empty or repeated gene ID is an error."""
+    table = read_table(path)
+    if not {"gene_id", "genome"} <= set(table.columns):
+        raise ValueError("Gene/genome map requires gene_id and genome columns")
+    genes, genomes = table["gene_id"], table["genome"]
+    if (genes.eq("") | genomes.eq("") | genes.duplicated()).any():
+        raise ValueError("Empty or duplicate gene ID in gene/genome map")
+    return pd.Series(genomes.to_numpy(), index=genes.to_numpy(), name="genome")
 
 
 def add_markers(genomes: dict, marker_table) -> None:
@@ -183,41 +208,49 @@ def add_markers(genomes: dict, marker_table) -> None:
     call. A marker confirmed from an alternative KO is added beside the accepted
     call. The source annotation table is never modified.
     """
-    columns, rows = read_tsv(marker_table)
-    if not {"gene_id", "feature"} <= set(columns):
+    _add_markers(genomes, read_table(marker_table))
+
+
+def _add_markers(genomes: dict, markers: pd.DataFrame) -> None:
+    columns = set(markers.columns)
+    if not {"gene_id", "feature"} <= columns:
         raise ValueError("Marker table requires gene_id and feature columns")
-    excluded = []
+    refined, excluded = markers, markers.iloc[0:0]
     if "status" in columns:
         # GraftM placed these among non-target homologues (e.g. sHMO, NO
         # dismutase): the gate KO is removed from the gene's evidence.
-        excluded = [row for row in rows if row["status"] == "excluded"]
-        rows = [row for row in rows if row["status"] == "refined"]
+        excluded = markers[markers["status"] == "excluded"]
+        refined = markers[markers["status"] == "refined"]
     locations = {}
     for genome, genes in genomes.items():
         for gene in genes:
             locations.setdefault(gene, []).append(genome)
-    updates = {}
-    for row in rows:
-        gene = row["gene_id"]
-        candidates = [row["genome"]] if "genome" in columns else locations.get(gene, [])
+
+    def marker_genome(gene, genome):
+        candidates = [genome] if "genome" in columns else locations.get(gene, [])
         if len(candidates) != 1 or gene not in genomes.get(candidates[0], {}):
             raise ValueError(f"Unknown or ambiguous marker gene: {gene!r}; supply its genome")
-        name = row["feature"].removeprefix("marker:")
+        return candidates[0]
+
+    def column(rows, name):
+        return rows[name] if name in columns else [None] * len(rows)
+
+    updates = {}
+    for gene, name, genome in zip(refined["gene_id"], refined["feature"], column(refined, "genome")):
+        genome = marker_genome(gene, genome)
+        name = name.removeprefix("marker:")
         feature = MARKER_IDS.get(name, name)
         if feature not in MARKER_IDS.values():
             raise ValueError(f"Unknown refined marker: {name!r}")
-        key = (candidates[0], gene)
-        previous = updates.setdefault(key, set())
+        previous = updates.setdefault((genome, gene), set())
         if any(len(old) == len(feature) == 7 and old[:6] == feature[:6] and old != feature for old in previous):
             raise ValueError(f"Conflicting refinements for {gene}: {previous} and {feature}")
         previous.add(feature)
-    for row in excluded:
-        candidates = [row["genome"]] if "genome" in columns else locations.get(row["gene_id"], [])
-        if len(candidates) != 1 or row["gene_id"] not in genomes.get(candidates[0], {}):
-            raise ValueError(f"Unknown or ambiguous marker gene: {row['gene_id']!r}; supply its genome")
-        if not row.get("gate_ko"):
+    for gene, genome, gate_ko in zip(excluded["gene_id"], column(excluded, "genome"), column(excluded, "gate_ko")):
+        genome = marker_genome(gene, genome)
+        if not gate_ko:
             raise ValueError("Excluded marker rows need a gate_ko column")
-        genomes[candidates[0]][row["gene_id"]].discard(row["gate_ko"])
+        genomes[genome][gene].discard(gate_ko)
     for (genome, gene), features in updates.items():
         # Mirrors AnnoGuild's replacement, rather than keeping both AMO and pMMO
         # evidence via the ambiguous parent KO after a specific refinement.
@@ -227,25 +260,32 @@ def add_markers(genomes: dict, marker_table) -> None:
 
 def read_product(path) -> tuple[list[str], dict]:
     """Import an existing refined Boolean matrix, preserving its genome order."""
-    columns, rows = read_tsv(path)
+    table = read_table(path)
+    columns = list(table.columns)
     genome_column = "genome" if "genome" in columns else "#genome"
     if genome_column not in columns:
         raise ValueError("Product requires genome or #genome column")
     names = [column for column in columns if column != genome_column]
-    products = {}
-    for row in rows:
-        genome = row[genome_column]
-        if not genome or genome in products:
-            raise ValueError("Empty or duplicate genome in product")
-        products[genome] = {name: parse_bool(row[name]) for name in names}
-    return names, products
+    genomes = table[genome_column]
+    # Each distinct cell text is parsed once.
+    calls, errors = parse_distinct(table[names].stack() if names else pd.Series(dtype=object), parse_bool)
+
+    def bad_cell(name):
+        return lambda row: str(errors[table.at[row, name]])
+
+    # A row's genome is checked before its cells, which are checked in column order.
+    checks = [(genomes.eq("") | genomes.duplicated(), lambda row: "Empty or duplicate genome in product")]
+    for name in names:
+        checks.append((table[name].isin(list(errors)), bad_cell(name)))
+    raise_first_problem(checks)
+    parsed = pd.DataFrame({name: table[name].map(calls).astype(bool) for name in names}, index=table.index)
+    # One fresh dictionary per genome (callers add CAZy columns to them).
+    by_row = parsed.to_dict("records") if names else [{} for _ in genomes]
+    return names, dict(zip(genomes, by_row))
 
 
 def write_tsv(path, columns, rows):
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, delimiter="\t", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
+    write_records(rows, path, columns)
 
 
 GRAFTM_STATUSES = ("refined", "excluded", "unresolved", "superseded", "not_placed")
@@ -259,19 +299,30 @@ def marker_summary(marker_table, genomes: dict) -> tuple[dict, dict]:
     or not placed and no package refined, superseded or excluded it; an
     alternative KO that GraftM did not confirm is simply not evidence.
     """
-    columns, rows = read_tsv(marker_table)
-    gene_genome = {gene: genome for genome, genes in genomes.items() for gene in genes}
+    return _marker_summary(read_table(marker_table), genomes)
+
+
+def _marker_summary(markers: pd.DataFrame, genomes: dict) -> tuple[dict, dict]:
     counts = {genome: dict.fromkeys(GRAFTM_STATUSES, 0) for genome in genomes}
     unrefined = {genome: set() for genome in genomes}
-    if "status" in columns:
-        decided = {row["gene_id"] for row in rows if row["status"] in ("refined", "superseded", "excluded")}
-        for row in rows:
-            genome = row.get("genome") or gene_genome.get(row["gene_id"])
-            if genome in counts and row["status"] in counts[genome]:
-                counts[genome][row["status"]] += 1
-                if (row["status"] in ("unresolved", "not_placed") and row.get("gate_ko")
-                        and row.get("gate_source", "accepted") == "accepted" and row["gene_id"] not in decided):
-                    unrefined[genome].add(row["gate_ko"])
+    if "status" not in markers.columns or markers.empty:
+        return counts, unrefined
+    gene_genome = pd.Series({gene: genome for genome, genes in genomes.items() for gene in genes}, dtype=object)
+    status = markers["status"]
+    # A row's own genome, or else the genome its gene was annotated in.
+    genome = markers["genome"] if "genome" in markers.columns else pd.Series("", index=markers.index)
+    genome = genome.where(genome.ne(""), markers["gene_id"].map(gene_genome))
+    counted = genome.isin(list(counts)) & status.isin(GRAFTM_STATUSES)
+    for (genome_name, status_name), count in markers[counted].groupby([genome[counted], status[counted]]).size().items():
+        counts[genome_name][status_name] = int(count)
+
+    decided = set(markers.loc[status.isin(("refined", "superseded", "excluded")), "gene_id"])
+    gate_ko = markers["gate_ko"] if "gate_ko" in markers.columns else pd.Series("", index=markers.index)
+    source = markers["gate_source"] if "gate_source" in markers.columns else pd.Series("accepted", index=markers.index)
+    undecided = (counted & status.isin(("unresolved", "not_placed")) & gate_ko.ne("")
+                 & source.eq("accepted") & ~markers["gene_id"].isin(decided))
+    for genome_name, ko in zip(genome[undecided], gate_ko[undecided]):
+        unrefined[genome_name].add(ko)
     return counts, unrefined
 
 
@@ -293,10 +344,13 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
             raise ValueError("Coverage thresholds must be finite and within [0, 1]")
 
     # 1. Aggregate the selected accepted annotations and optional refinements.
-    genomes = read_annotations(annotation_table, ko_column, genome_id, genome_column, gene_genome_map)
-    marker_counts, unrefined_gates = marker_summary(markers, genomes) if markers else ({}, {})
+    # Each input table is read once; the annotations are reused for CAZy evidence.
+    annotations = read_table(annotation_table)
+    genomes = _genome_genes(annotations, ko_column, genome_id, genome_column, gene_genome_map)
+    marker_table = read_table(markers) if markers else None
+    marker_counts, unrefined_gates = _marker_summary(marker_table, genomes) if markers else ({}, {})
     if markers:
-        add_markers(genomes, markers)
+        _add_markers(genomes, marker_table)
     features = {genome: set().union(*genes.values()) for genome, genes in genomes.items()}
 
     # 2. Evaluate bundled rules, or import an already evaluated legacy product.
@@ -335,7 +389,7 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     if cazy_from_dbcan:
         gene_genomes = {gene: genome for genome, genes in genomes.items() for gene in genes}
         calls, signature_calls, cazy_details = cazy_rules.call_substrates(
-            cazy_rules.read_gene_pairs(annotation_table, gene_genomes, genomes))
+            cazy_rules.gene_pairs_by_genome(annotations, gene_genomes, genomes))
         for name in cazy_rules.POLYMER_GROUPS:
             if name not in pathway_names:
                 pathway_names.append(name)

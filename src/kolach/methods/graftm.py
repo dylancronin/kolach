@@ -16,7 +16,6 @@ names its function. This module follows the temporal-paper workflow
   unresolved and refine nothing. Placements among non-target homologues (the
   mmoX outgroup, NO dismutase) are excluded and remove the accepted gate KO.
 """
-import csv
 import gzip
 import hashlib
 import io
@@ -28,6 +27,7 @@ import tarfile
 import tempfile
 
 from kolach.download import download_atomic
+from kolach.tables import check_shape, parse_table, read_table, scan_table, unique_values, write_records
 
 # Package name -> KO whose proteins it is allowed to classify.
 PACKAGES = {
@@ -77,10 +77,10 @@ def check_dependencies():
 
 def load_placements(path=PLACEMENTS_FILE) -> dict:
     """Return {(package, placement): (marker, unresolved_reason)}."""
-    with open(path, newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(path, encoding="utf-8")
     table = {}
-    for row in rows:
+    # Rows are checked in order; each needs exactly one of a marker or an unresolved reason.
+    for row in rows.to_dict("records"):
         key = (row["package"], row["placement"])
         marker, reason = row["marker"], row["unresolved_reason"]
         if key in table or row["package"] not in PACKAGES or bool(marker) == bool(reason):
@@ -99,16 +99,18 @@ def package_lineages(package_dir) -> set[str]:
     files = list(Path(package_dir).glob("*.refpkg/*taxonomy*.csv"))
     if len(files) != 1:
         raise ValueError(f"Expected one taxonomy file in {package_dir}")
-    with open(files[0], newline="", encoding="utf-8") as handle:
-        rows = {row["tax_id"]: row for row in csv.DictReader(handle)}
+    taxonomy = read_table(files[0], sep=",", encoding="utf-8", columns=["tax_id", "parent_id", "tax_name"])
+    # A repeated tax_id keeps its last row, as the original dictionary did.
+    parents = dict(zip(taxonomy["tax_id"], taxonomy["parent_id"]))
+    names = dict(zip(taxonomy["tax_id"], taxonomy["tax_name"]))
     lineages = set()
-    for row in rows.values():
+    for tax_id in parents:
         chain = []
         while True:
-            chain.append(row["tax_name"])
-            if row["tax_id"] == row["parent_id"]:
+            chain.append(names[tax_id])
+            if tax_id == parents[tax_id]:
                 break
-            row = rows[row["parent_id"]]
+            tax_id = parents[tax_id]
         lineages.add("; ".join(reversed(chain)))
     return lineages
 
@@ -205,20 +207,24 @@ def _kos(value):
 
 def gate_genes(annotation_table) -> dict:
     """Return {package: [(gene_id, gate_source), ...]} in table order."""
-    with open(annotation_table, newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        missing = {"gene_id", "accepted_ko", "alternative_kos"} - set(reader.fieldnames or [])
-        if missing:
-            raise ValueError(f"Annotation table lacks columns needed for GraftM gating: {sorted(missing)}")
-        rows = list(reader)
-    gated = {package: [] for package in PACKAGES}
-    for row in rows:
-        accepted, alternatives = _kos(row["accepted_ko"]), _kos(row["alternative_kos"])
-        for package, ko in PACKAGES.items():
-            if ko in accepted:
-                gated[package].append((row["gene_id"], "accepted"))
-            elif ko in alternatives:
-                gated[package].append((row["gene_id"], "alternative"))
+    needed = ["gene_id", "accepted_ko", "alternative_kos"]
+    shape = scan_table(annotation_table)
+    missing = set(needed) - set(shape.header or [])
+    if missing:
+        raise ValueError(f"Annotation table lacks columns needed for GraftM gating: {sorted(missing)}")
+    check_shape(shape, annotation_table)
+    annotations = parse_table(annotation_table, shape, columns=needed)
+    accepted = unique_values(annotations["accepted_ko"], _kos)
+    alternatives = unique_values(annotations["alternative_kos"], _kos)
+    gated = {}
+    for package, ko in PACKAGES.items():
+        # The accepted call takes precedence; an alternative KO gates only when it is not accepted.
+        by_accepted = annotations["accepted_ko"].isin([value for value, kos in accepted.items() if ko in kos])
+        by_alternative = ~by_accepted & annotations["alternative_kos"].isin(
+            [value for value, kos in alternatives.items() if ko in kos])
+        gate = annotations.loc[by_accepted | by_alternative, "gene_id"]
+        sources = by_accepted[gate.index].map({True: "accepted", False: "alternative"})
+        gated[package] = list(zip(gate, sources))
     return gated
 
 
@@ -321,10 +327,7 @@ def annotate(protein_fasta, annotation_table, package_dir, output, threads=1, wo
             for log in sorted(workdir.glob("*.log")):
                 handle.write(f"==> {log.stem} <==\n{log.read_text(errors='replace')}\n")
     resolve_multiple(rows)
-    with open(output, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=MARKER_COLUMNS, delimiter="\t", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
+    write_records(rows, output, MARKER_COLUMNS)
     shutil.rmtree(workdir)
     return output
 
