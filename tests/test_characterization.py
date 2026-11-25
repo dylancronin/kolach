@@ -9,11 +9,10 @@ import tempfile
 import unittest
 import unittest.mock
 
-import numpy as np
+import polars as pl
 
 from kolach.integrate import (
     integrate_annotations,
-    select_kofam_scores,
     parse_kos,
     format_kos,
     get_single_ko_definition,
@@ -36,26 +35,47 @@ class TestCharacterization(unittest.TestCase):
         p.write_text(content.strip() + "\n", encoding="utf-8")
         return p
 
-    def test_select_kofam_scores(self):
-        # full score_type
-        bs, ev, st = select_kofam_scores("full", 100.0, 1e-10, 50.0, 1e-5)
-        self.assertEqual((bs, ev, st), (100.0, 1e-10, "full"))
+    def test_kofam_score_selection(self):
+        # Each hit is scored on its profile's type; a domain profile never falls back to full metrics.
+        kf = self._write_tsv("kf.tsv", "gene_id\tko\tassignment\tscore_type\tbit_score\te_value\t"
+                                       "domain_bit_score\tdomain_e_value\tthreshold\n"
+                                       "full\tK00001\tthreshold\tfull\t100.0\t1e-10\t50.0\t1e-05\t10\n"
+                                       "domain\tK00001\tthreshold\tdomain\t100.0\t1e-10\t50.0\t1e-05\t10\n"
+                                       "missing\tK00001\tthreshold\tdomain\t100.0\t1e-10\t-\t-\t10\n"
+                                       "other\tK00001\tthreshold\tother\t100.0\t1e-10\t50.0\t1e-05\t10\n")
+        rows = {row["gene_id"]: row for row in integrate_annotations(kofam_tsv=kf).summary.iter_rows(named=True)}
+        selected = {gene: (row["kofam_bit_score"], row["kofam_evalue"], row["kofam_score_type"])
+                    for gene, row in rows.items()}
+        self.assertEqual(selected, {"full": ("100.0", "1e-10", "full"), "domain": ("50.0", "1e-05", "domain"),
+                                    "missing": ("-", "-", "domain"), "other": ("-", "-", "-")})
 
-        # domain score_type
-        bs, ev, st = select_kofam_scores("domain", 100.0, 1e-10, 50.0, 1e-5)
-        self.assertEqual((bs, ev, st), (50.0, 1e-5, "domain"))
+    def test_scores_keep_historical_rounding_at_cutoffs(self):
+        # pandas reads this probability as one float below 0.9. Changing its
+        # parser would turn a below-threshold prediction into an accepted KO.
+        deepkoala = self._write_tsv("dk.tsv", "name\tpredict_label\tprobability\tthreshold\n"
+                                    "g1\tK00001\t0.89999999999999999\t0.9\n")
+        kofam = self._write_tsv("kf.tsv", "gene_id\tko\tbit_score\tthreshold\tscore_type\n"
+                                "g2\tK00002\t0.89999999999999999\t0.9\tfull\n")
+        eggnog = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\n"
+                                 "g3\tK00003\t0.89999999999999999\t1e-23\n"
+                                 "g4\tK00004\t1.0\t1e-23\n")
+        result = integrate_annotations(kofam_tsv=kofam, deepkoala_tsv=deepkoala, eggnog_tsv=eggnog,
+                                       eggnog_max_evalue=1e-23, eggnog_min_bitscore=0.9)
+        self.assertEqual(result.evidence["original_status"].to_list(),
+                         ["below_threshold", "below_threshold", "below_threshold", "threshold_passing"])
+        self.assertEqual(result.evidence["deepkoala_probability"][0], "0.8999999999999999")
+        self.assertEqual(result.evidence["bit_score"].to_list()[1:3], ["0.8999999999999999"] * 2)
+        self.assertEqual(result.evidence["e_value"].to_list()[2:], ["1e-23", "1e-23"])
 
-        # missing domain score when domain required
-        bs, ev, st = select_kofam_scores("domain", 100.0, 1e-10, np.nan, np.nan)
-        self.assertTrue(np.isnan(bs))
-        self.assertTrue(np.isnan(ev))
-        self.assertEqual(st, "domain")
-
-        # unrecognized score_type
-        bs, ev, st = select_kofam_scores("other", 100.0, 1e-10, 50.0, 1e-5)
-        self.assertTrue(np.isnan(bs))
-        self.assertTrue(np.isnan(ev))
-        self.assertEqual(st, "-")
+    def test_integer_score_keeps_every_digit(self):
+        eggnog = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\n"
+                                 "g1\tK00001\t9007199254740993\t0\n")
+        result = integrate_annotations(eggnog_tsv=eggnog)
+        self.assertEqual(result.summary["eggnog_bit_score"][0], "9007199254740993.0")
+        self.assertEqual(result.evidence["bit_score"][0], "9007199254740993.0")
+        labels = self._write_tsv("dk.tsv", "name\tpredict_label\ng1\tK00001\n")
+        combined = integrate_annotations(eggnog_tsv=eggnog, deepkoala_tsv=labels)
+        self.assertEqual(combined.summary["eggnog_bit_score"][0], "9007199254740993.0")
 
     def test_parse_and_format_kos(self):
         self.assertEqual(parse_kos("K00001,K00002"), {"K00001", "K00002"})
@@ -80,15 +100,15 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00001\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en)
-        self.assertEqual(len(res), 1)
-        row = res.iloc[0]
+        self.assertEqual(res.summary.height, 1)
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["gene_id"], "g1")
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["alternative_kos"], "-")
         self.assertEqual(row["consensus_level"], "unanimous")
         self.assertEqual(row["evidence"], "deepkoala,eggnog,kofam")
 
-        ev = res.attrs["evidence"]
+        ev = res.evidence
         self.assertEqual(len(ev), 3)
         self.assertTrue((ev["cross_method_status"] == "accepted").all())
 
@@ -99,17 +119,17 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00002\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["alternative_kos"], "K00002")
         self.assertEqual(row["consensus_level"], "majority")
         self.assertEqual(row["evidence"], "deepkoala,kofam")
 
-        ev = res.attrs["evidence"]
-        k1_ev = ev[ev["ko"] == "K00001"]
+        ev = res.evidence
+        k1_ev = ev.filter(pl.col("ko") == "K00001")
         self.assertTrue((k1_ev["cross_method_status"] == "accepted").all())
-        k2_ev = ev[ev["ko"] == "K00002"]
-        self.assertEqual(k2_ev.iloc[0]["cross_method_status"], "alternative")
+        k2_ev = ev.filter(pl.col("ko") == "K00002")
+        self.assertEqual(k2_ev.row(0, named=True)["cross_method_status"], "alternative")
 
     def test_conflict_multiple_3_tools(self):
         kf = self._write_tsv("kf.tsv", "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\ng1\tK00001\tthreshold\t150.0\t1e-20\t100.0\tfull\n")
@@ -117,13 +137,13 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00003\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en, conflict_strategy="multiple")
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "-")
         self.assertEqual(row["alternative_kos"], "K00001,K00002,K00003")
         self.assertEqual(row["consensus_level"], "conflict")
         self.assertEqual(row["evidence"], "deepkoala,eggnog,kofam")
 
-        ev = res.attrs["evidence"]
+        ev = res.evidence
         self.assertTrue((ev["cross_method_status"] == "conflict").all())
 
     def test_conflict_priority_3_tools(self):
@@ -132,7 +152,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00003\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en, conflict_strategy="priority")
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["alternative_kos"], "K00002,K00003")
         self.assertEqual(row["consensus_level"], "conflict_priority")
@@ -144,7 +164,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00003\t200.0\t1e-30\n")
 
         res = integrate_annotations(deepkoala_tsv=dk, eggnog_tsv=en, conflict_strategy="priority")
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00003")
         self.assertEqual(row["alternative_kos"], "K00002")
         self.assertEqual(row["consensus_level"], "conflict_priority")
@@ -153,7 +173,7 @@ class TestCharacterization(unittest.TestCase):
     def test_single_tool_without_candidate(self):
         kf = self._write_tsv("kf.tsv", "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\ng1\tK00001\tthreshold\t150.0\t1e-20\t100.0\tfull\n")
         res = integrate_annotations(kofam_tsv=kf)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "single_tool")
         self.assertEqual(row["evidence"], "kofam")
@@ -163,32 +183,32 @@ class TestCharacterization(unittest.TestCase):
         dk = self._write_tsv("dk.tsv", "gene_id\tpredict_label\tdeepkoala_score\tdeepkoala_threshold\ng1\tK00001\t0.3\t0.5\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "single_tool_with_candidate")
         self.assertEqual(row["evidence"], "kofam,deepkoala(candidate)")
 
-        ev = res.attrs["evidence"]
-        dk_ev = ev[ev["method"] == "deepkoala"].iloc[0]
+        ev = res.evidence
+        dk_ev = ev.filter(pl.col("method") == "deepkoala").row(0, named=True)
         self.assertEqual(dk_ev["cross_method_status"], "rescued")
 
     def test_zero_calls_kofam_rescue_alone(self):
         kf = self._write_tsv("kf.tsv", "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\ng1\tK00001\trescued\t80.0\t1e-6\t100.0\tfull\n")
         res = integrate_annotations(kofam_tsv=kf)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "single_tool")
         self.assertEqual(row["evidence"], "kofam(rescued)")
 
-        ev = res.attrs["evidence"]
-        self.assertEqual(ev.iloc[0]["cross_method_status"], "heuristic_rescued")
+        ev = res.evidence
+        self.assertEqual(ev.row(0, named=True)["cross_method_status"], "heuristic_rescued")
 
     def test_zero_calls_kofam_rescue_with_eggnog_candidate(self):
         kf = self._write_tsv("kf.tsv", "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\ng1\tK00001\trescued\t80.0\t1e-6\t100.0\tfull\n")
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00001\t40.0\t1e-2\n")
 
         res = integrate_annotations(kofam_tsv=kf, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "dual_candidate")
         self.assertEqual(row["evidence"], "eggnog(candidate),kofam(rescued)")
@@ -198,7 +218,7 @@ class TestCharacterization(unittest.TestCase):
         dk = self._write_tsv("dk.tsv", "gene_id\tpredict_label\tdeepkoala_score\tdeepkoala_threshold\ng1\tK00001\t0.3\t0.5\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "dual_candidate")
         self.assertEqual(row["evidence"], "deepkoala(candidate),kofam(rescued)")
@@ -209,7 +229,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00001\t40.0\t1e-2\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "dual_candidate")
         self.assertEqual(row["evidence"], "deepkoala(candidate),eggnog(candidate),kofam(rescued)")
@@ -221,7 +241,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00002\t40.0\t1e-2\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "single_tool")
         self.assertEqual(row["evidence"], "kofam(rescued)")
@@ -232,7 +252,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00002\t40.0\t1e-2\n")
 
         res = integrate_annotations(deepkoala_tsv=dk, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00002")
         self.assertEqual(row["consensus_level"], "dual_candidate")
         self.assertEqual(row["evidence"], "deepkoala(candidate),eggnog(candidate)")
@@ -242,7 +262,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00002\t40.0\t1e-2\n")
 
         res = integrate_annotations(deepkoala_tsv=dk, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "-")
         self.assertEqual(row["alternative_kos"], "-")
         self.assertEqual(row["consensus_level"], "unannotated")
@@ -254,14 +274,14 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00001,K00002\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, eggnog_tsv=en, eggnog_filter_multi="disambiguate")
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["alternative_kos"], "K00002")
         self.assertEqual(row["consensus_level"], "unanimous")
         self.assertEqual(row["evidence"], "eggnog,kofam")
 
-        ev = res.attrs["evidence"]
-        k2_rec = ev[(ev["method"] == "eggnog") & (ev["ko"] == "K00002")].iloc[0]
+        ev = res.evidence
+        k2_rec = ev.filter((pl.col("method") == "eggnog") & (pl.col("ko") == "K00002")).row(0, named=True)
         self.assertEqual(k2_rec["cross_method_status"], "disambiguated_dropped")
 
     def test_eggnog_filter_multi_none(self):
@@ -269,7 +289,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00001,K00002\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, eggnog_tsv=en, eggnog_filter_multi="none")
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         # Under "none", K00002 is not disambiguated away, so it stays in alternative_kos
         self.assertEqual(row["alternative_kos"], "K00002")
@@ -279,8 +299,8 @@ class TestCharacterization(unittest.TestCase):
         kf = self._write_tsv("kf.tsv", "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\ng1\tK00001\tthreshold\t150.0\t1e-20\t100.0\tfull\n")
 
         res = integrate_annotations(protein_fasta=fasta, kofam_tsv=kf)
-        self.assertEqual(list(res["gene_id"]), ["g2", "g1", "g3"])
-        g2_row = res[res["gene_id"] == "g2"].iloc[0]
+        self.assertEqual(res.summary["gene_id"].to_list(), ["g2", "g1", "g3"])
+        g2_row = res.summary.filter(pl.col("gene_id") == "g2").row(0, named=True)
         self.assertEqual(g2_row["consensus_level"], "unannotated")
         self.assertEqual(g2_row["accepted_ko"], "-")
 
@@ -338,17 +358,17 @@ class TestCharacterization(unittest.TestCase):
             "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\tdefinition\ng1\tK00001\tthreshold\t150.0\t1e-20\t100.0\tfull\tKOfam profile definition\n",
         )
         res = integrate_annotations(kofam_tsv=kf, database_dir=db_dir)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["definition"], "Master alcohol dehydrogenase")
 
     def test_deepkoala_simple_two_column(self):
         dk = self._write_tsv("dk.tsv", "name\tpredict_label\ng1\tK00001\n")
         res = integrate_annotations(deepkoala_tsv=dk)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "single_tool")
-        ev = res.attrs["evidence"]
-        self.assertEqual(ev.iloc[0]["score_type"], "upstream_filtered")
+        ev = res.evidence
+        self.assertEqual(ev.row(0, named=True)["score_type"], "upstream_filtered")
 
     def test_multi_ko_agreement_alternative_routing(self):
         # Tools agree on multi-KO: accepted_ko must be '-' according to strict single-KO policy
@@ -356,7 +376,7 @@ class TestCharacterization(unittest.TestCase):
         dk = self._write_tsv("dk.tsv", "gene_id\tpredict_label\tdeepkoala_score\tdeepkoala_threshold\tdeepkoala_annotate\ng1\tK00001,K00002\t0.95\t0.5\t*\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "-")
         self.assertEqual(row["alternative_kos"], "K00001,K00002")
         self.assertEqual(row["consensus_level"], "unanimous")
@@ -368,7 +388,7 @@ class TestCharacterization(unittest.TestCase):
         dk = self._write_tsv("dk.tsv", "gene_id\tpredict_label\tdeepkoala_score\tdeepkoala_threshold\tdeepkoala_annotate\ng1\tK00001\t0.95\t0.5\t*\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["alternative_kos"], "K00002")
         self.assertEqual(row["consensus_level"], "unanimous")
@@ -381,7 +401,7 @@ class TestCharacterization(unittest.TestCase):
         en = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\ng1\tK00001\t200.0\t1e-30\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk, eggnog_tsv=en)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["consensus_level"], "majority")
         self.assertEqual(row["accepted_ko"], "-")
         self.assertEqual(row["alternative_kos"], "K00001,K00002")
@@ -394,12 +414,12 @@ class TestCharacterization(unittest.TestCase):
         dk = self._write_tsv("dk.tsv", "gene_id\tpredict_label\tdeepkoala_score\tdeepkoala_threshold\tdeepkoala_annotate\ng1\tK00001\t0.95\t0.5\t*\n")
 
         res = integrate_annotations(kofam_tsv=kf, deepkoala_tsv=dk)
-        row = res.iloc[0]
+        row = res.summary.row(0, named=True)
         self.assertEqual(row["accepted_ko"], "K00001")
         self.assertEqual(row["consensus_level"], "single_tool")
 
-        ev = res.attrs["evidence"]
-        k2 = ev[(ev["method"] == "kofam") & (ev["ko"] == "K00002")].iloc[0]
+        ev = res.evidence
+        k2 = ev.filter((pl.col("method") == "kofam") & (pl.col("ko") == "K00002")).row(0, named=True)
         self.assertEqual(k2["original_status"], "heuristic_rescued")
         self.assertEqual(row["alternative_kos"], "K00002")
         self.assertEqual(k2["cross_method_status"], "heuristic_rescued")

@@ -183,12 +183,17 @@ is in idiom, not volume.
 source /fs/ess/PDS0325/bioinformatic_tools/miniforge3/bin/activate kolach
 cd tests/polars_migration_validation
 PYTHONUSERBASE=$PWD/userbase pip install --user polars==1.35.2          # once
-git -C ../.. archive ba8d27e src | tar -x -C baseline                    # once
-git -C ../.. archive c3592cf src | tar -x -C baseline_original           # once
+mkdir -p baseline baseline_original candidate
+git -C ../.. archive ba8d27e src | tar -x -C baseline
+git -C ../.. rev-parse ba8d27e > baseline/COMMIT
+git -C ../.. archive c3592cf src | tar -x -C baseline_original
+git -C ../.. rev-parse c3592cf > baseline_original/COMMIT
+git -C ../.. archive f27c210 src examples tests pyproject.toml | tar -x -C candidate
+git -C ../.. rev-parse f27c210 > candidate/COMMIT
 python parity.py           # work/parity.json
 python code_metrics.py     # work/code_metrics.json
 sbatch run_benchmark.sh    # parity, unit suite, benchmark; work/benchmark.json
 ```
 
 Fixtures (`fixtures.py`) are regenerated from SynComm under `work/`. The
-pandas harness in `tests/pandas_migration_validation/` is untouched.
+archived candidate supplies its own unit tests and example inputs.

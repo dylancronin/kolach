@@ -2,3 +2,4 @@ baseline/
 work/
 slurm-*.out
 __pycache__/
+candidate/

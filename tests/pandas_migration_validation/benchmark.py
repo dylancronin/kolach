@@ -32,7 +32,7 @@ START = time.perf_counter()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from common import BASELINE_SRC, CANDIDATE_SRC, KEGG_DB, PYTHON, SYNCOMM, SYNCOMM_OUT, WORK, peak_memory_mib  # noqa: E402
+from common import BASELINE_SRC, CANDIDATE_SRC, KEGG_DB, PYTHON, SYNCOMM, SYNCOMM_OUT, WORK, peak_memory_mib, verify_source  # noqa: E402
 
 TASKS = {
     # task: (description, datasets)
@@ -68,6 +68,7 @@ def warm(path):
 
 
 def worker(task: str, dataset: str, out: Path) -> dict:
+    verify_source()
     from kolach import compare, integrate, pathways  # noqa: F401
     from kolach.metabolism import specialise
 
@@ -139,14 +140,6 @@ def measure(implementation: str, task: str, dataset: str) -> dict:
     return {**json.loads(process.stdout.strip().splitlines()[-1]), "process_seconds": time.perf_counter() - start}
 
 
-def git_commit(path) -> str:
-    try:
-        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True,
-                              check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-
-
 def environment_report() -> dict:
     import pandas
     import numpy
@@ -154,9 +147,7 @@ def environment_report() -> dict:
     return {
         "python": platform.python_version(), "pandas": pandas.__version__, "numpy": numpy.__version__,
         "baseline_commit": (BASELINE_SRC.parent / "COMMIT").read_text().strip(),
-        "candidate_commit": git_commit(CANDIDATE_SRC), "candidate_has_uncommitted_changes": bool(subprocess.run(
-            ["git", "-C", str(CANDIDATE_SRC.parent), "status", "--porcelain", "src"], capture_output=True,
-            text=True).stdout),
+        "candidate_commit": (CANDIDATE_SRC.parent / "COMMIT").read_text().strip(),
         "host": platform.node(), "slurm_job": os.environ.get("SLURM_JOB_ID"),
         "cpus": os.environ.get("SLURM_CPUS_PER_TASK"), "memory_mb": os.environ.get("SLURM_MEM_PER_NODE"),
         "cache": "each input file read once in the worker before timing (warm filesystem cache)",

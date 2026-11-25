@@ -147,7 +147,11 @@ varies between processes. Values, and every output file, are unchanged.
 ```bash
 source /fs/ess/PDS0325/bioinformatic_tools/miniforge3/bin/activate kolach
 cd tests/pandas_migration_validation
-git -C ../.. archive c3592cf6d66db71523fe662cb3a46a71af52d204 src | tar -x -C baseline  # once
+mkdir -p baseline candidate
+git -C ../.. archive c3592cf src | tar -x -C baseline
+git -C ../.. rev-parse c3592cf > baseline/COMMIT
+git -C ../.. archive ba8d27e src | tar -x -C candidate
+git -C ../.. rev-parse ba8d27e > candidate/COMMIT
 python parity.py                    # writes work/parity.json
 sbatch run_benchmark.sh             # parity, then benchmark; work/benchmark.json
 ```

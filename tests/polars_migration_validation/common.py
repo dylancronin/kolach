@@ -2,7 +2,7 @@
 
 Three implementations are compared, each run from its own source tree:
 `original` (the branch point of the pandas work, csv-module readers), `pandas`
-(feature/pandas-table-pipeline) and `polars` (this checkout). `polars-1thread`
+(feature/pandas-table-pipeline) and `polars` (f27c210). `polars-1thread`
 is the polars tree with POLARS_MAX_THREADS=1, for a like-for-like comparison
 with the single-threaded pandas and csv code.
 """
@@ -18,7 +18,9 @@ ROOT = HERE.parents[1]
 WORK = HERE / "work"
 ORIGINAL_SRC = HERE / "baseline_original" / "src"  # git archive c3592cf (ignored)
 PANDAS_SRC = HERE / "baseline" / "src"  # git archive ba8d27e (ignored)
-POLARS_SRC = ROOT / "src"
+# The validated polars table layer, f27c210 (git archive, ignored): integrate.py has since
+# been rewritten with a different API (tests/polars_integrate_validation/).
+POLARS_SRC = HERE / "candidate" / "src"
 # implementation -> (source tree, extra environment)
 IMPLEMENTATIONS = {
     "original": (ORIGINAL_SRC, {}),
@@ -33,6 +35,15 @@ PYTHON = os.environ.get("KOLACH_PYTHON", "/fs/ess/PDS0325/bioinformatic_tools/mi
 # The shared kolach environment has no polars; it is pip-installed with --user
 # into userbase/ (ignored), which only processes given this variable can see.
 os.environ.setdefault("PYTHONUSERBASE", str(HERE / "userbase"))
+
+
+def verify_source():
+    """A missing archive must fail before the shared editable installation can serve as a baseline."""
+    import kolach
+
+    expected = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0]) / "kolach" / "__init__.py"
+    if Path(kolach.__file__).resolve() != expected.resolve():
+        raise RuntimeError(f"Expected {expected}, imported {kolach.__file__}. See RESULTS.md for archive setup.")
 
 
 def peak_memory_mib() -> float:

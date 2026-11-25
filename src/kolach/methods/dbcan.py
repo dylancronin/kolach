@@ -16,7 +16,9 @@ import tempfile
 import polars as pl
 
 from kolach.download import download_atomic
-from kolach.tables import lookup, parse_distinct, parse_table, raise_first_problem, scan_table, write_records
+from kolach.tables import (
+    lookup, open_text, parse_distinct, parse_table, raise_first_problem, scan_table, write_records,
+)
 
 VERSION = "5.2.9"
 RELEASE = "db_v5-2-9_5-5-2026"
@@ -275,12 +277,10 @@ def parse_outputs(native, gene_ids, id_map=None):
 
 def prepare_input(fasta, directory, gene_ids):
     """Protect IDs from upstream pandas type inference without changing sequences."""
-    from kolach.integrate import _open_text
-
     id_map = {f"kolach_dbcan_{i:08d}": gene for i, gene in enumerate(gene_ids)}
     forward = {gene: safe for safe, gene in id_map.items()}
     directory = Path(directory)
-    with _open_text(Path(fasta)) as source, open(directory / "input.faa", "w") as target:
+    with open_text(Path(fasta)) as source, open(directory / "input.faa", "w") as target:
         seen_header = False
         for number, line in enumerate(source, 1):
             if line.startswith(">"):
@@ -324,16 +324,20 @@ def read_summary_table(path) -> pl.DataFrame:
 
 
 def read_evidence(path, gene_ids):
+    return read_evidence_table(path, gene_ids).to_dicts()
+
+
+def read_evidence_table(path, gene_ids) -> pl.DataFrame:
     """Read domain evidence with the same inventory and numeric checks as searches."""
     table = _read_table(path, EVIDENCE_COLUMNS,
                         aliases={combined: native for native, combined in COMBINED_EVIDENCE_NAMES.items()})
     # A standard Kolach evidence table can be reused without retaining raw files.
     if table.height and "dbcan_method" in table.columns:
         table = table.filter(pl.col("method") == "dbcan").with_columns(method=pl.col("dbcan_method"))
-    records = table.select(EVIDENCE_COLUMNS).to_dicts()
+    table = table.select(EVIDENCE_COLUMNS)
     inventory = set(gene_ids)
     # Evidence records are validated one by one with the checks used for fresh searches.
-    for row in records:
+    for row in table.iter_rows(named=True):
         if row["gene_id"] not in inventory:
             raise ValueError(f"Unknown dbCAN evidence gene ID: {row['gene_id']!r}")
         if row["method"] not in {"hmm", "dbCANsub", "diamond"}:
@@ -341,7 +345,7 @@ def read_evidence(path, gene_ids):
         _validate_record(row)
         if not isinstance(json.loads(row["source_row"]), dict):
             raise ValueError("dbCAN source row must be a JSON object")
-    return records
+    return table
 
 
 def _check_output_paths(database, fasta, output, published):

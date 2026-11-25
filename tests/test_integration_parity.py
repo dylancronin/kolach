@@ -1,14 +1,21 @@
-"""Compare the refactor with upstream db5a5ce, allowing only preservation of rescued KOfam alternatives."""
+"""Compare the refactor with upstream db5a5ce.
+
+Two intentional differences are allowed: rescued KOfam alternatives are
+preserved, and E-values are parsed with correct rounding (the reference's
+pandas parser misread 1.5e-61 as 1.4999999999999999e-61). Numeric
+columns that previously contained only integers may use float text.
+"""
+import csv
 import gzip
 import inspect
 import itertools
+import math
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import numpy as np
-import pandas as pd
 
 from kolach import integrate as current
 from tests.reference import integrate_db5a5ce as previous
@@ -95,8 +102,12 @@ def assert_gene_parity(gene, filtering, strategy, case):
     current._resolve_gene(gene, strategy)
     actual = gene.accepted_ko, gene.alternatives, gene.consensus_level, gene.evidence
     actual_groups = gene.eggnog_retained, gene.eggnog_dropped, gene.narrowed_groups, gene.unresolved_groups
-    actual_audit = current._build_audit(gene)
-    # Both versions reuse the same record metrics; compare every audit field.
+    # The decision fields of each audit row; metrics come from the hits table (PipelineParity).
+    actual_audit = [(current.cross_method_status(gene, record),
+                     ",".join(sorted(current.supporting_methods(gene, record))) or "-", gene.consensus_level)
+                    for record in gene.records]
+    expected_audit = [(row["cross_method_status"], row["supporting_methods"], row["consensus_level"])
+                      for row in expected_audit]
     if actual != expected or actual_groups != groups or actual_audit != expected_audit:
         raise AssertionError(
             f"case={case!r}, filtering={filtering}, strategy={strategy}\n"
@@ -185,6 +196,14 @@ class ExhaustiveCategories(unittest.TestCase):
             assert_gene_parity(build_gene(records), filtering, strategy, "six KOs, four repeated groups")
 
 
+def adjudicate(active_tools, confident, candidates, rescued, dropped):
+    """The consensus rules alone, for already categorised KO sets."""
+    gene = current.GeneAnnotation("", [], list(active_tools))
+    gene.confident, gene.candidates, gene.rescued, gene.eggnog_dropped = confident, candidates, rescued, dropped
+    current._resolve_gene(gene)
+    return gene.accepted_ko, gene.alternatives, gene.consensus_level, gene.evidence
+
+
 class RescuedKofamPreservation(unittest.TestCase):
     def test_rescue_survives_each_consensus_path(self):
         cases = [
@@ -197,7 +216,7 @@ class RescuedKofamPreservation(unittest.TestCase):
         ]
         for confident, candidates, rescued, expected in cases:
             with self.subTest(confident=confident, rescued=rescued):
-                accepted, alternatives, _, _ = current.adjudicate_gene(
+                accepted, alternatives, _, _ = adjudicate(
                     list(TOOLS), confident, candidates, {"kofam": rescued}, set(),
                 )
                 self.assertEqual(accepted, expected)
@@ -205,28 +224,67 @@ class RescuedKofamPreservation(unittest.TestCase):
                 self.assertNotIn(accepted, alternatives)
 
     def test_inactive_kofam_is_not_preserved(self):
-        result = current.adjudicate_gene(
+        result = adjudicate(
             ["eggnog"], {"eggnog": {"K00002"}}, {},
             {"kofam": {"K00001"}}, set(),
         )
         self.assertEqual(result[1], set())
 
 
+def read_rows(path):
+    with open(path, newline="", encoding="utf-8") as handle:
+        return list(csv.reader(handle, delimiter="\t"))
+
+
+EVALUE_COLUMNS = {"kofam_evalue", "eggnog_evalue", "e_value", "domain_e_value"}
+NUMERIC_COLUMNS = EVALUE_COLUMNS | {
+    "kofam_bit_score", "kofam_threshold", "eggnog_bit_score", "deepkoala_score",
+    "bit_score", "domain_bit_score", "bit_score_threshold", "e_value_threshold",
+    "deepkoala_probability", "deepkoala_threshold",
+}
+
+
+def same_metric(column: str, old: str, new: str) -> bool:
+    """Compare TSV text, allowing numeric formatting only in the affected columns."""
+    if old == new:
+        return True
+    if column not in NUMERIC_COLUMNS:
+        return False
+    if ":" in old:
+        pairs = [(a.partition(":"), b.partition(":")) for a, b in zip(old.split(","), new.split(","))]
+        return old.count(",") == new.count(",") and all(
+            a[:2] == b[:2] and same_metric(column, a[2], b[2]) for a, b in pairs)
+    try:
+        a, b = float(old), float(new)
+    except ValueError:
+        return False
+    if old.lstrip("+-").isdigit() and new == old + ".0":
+        return True
+    return (column in EVALUE_COLUMNS and new == repr(b) and math.isfinite(a) and math.isfinite(b)
+            and math.copysign(1, a) == math.copysign(1, b) and abs(a - b) <= max(math.ulp(a), math.ulp(b)))
+
+
 class PipelineParity(unittest.TestCase):
+    def assert_same_table(self, new_path, old_path, returned):
+        old, new = read_rows(old_path), read_rows(new_path)
+        self.assertEqual(new[0], old[0])
+        self.assertEqual(len(new), len(old))
+        for old_row, new_row in zip(old[1:], new[1:]):
+            for column, old_cell, new_cell in zip(old[0], old_row, new_row, strict=True):
+                self.assertTrue(same_metric(column, old_cell, new_cell), (column, old_cell, new_cell))
+        # The returned table is the written text.
+        self.assertEqual([returned.columns, *map(list, returned.rows())], new)
+
     def compare(self, **kwargs):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             old_path, new_path = directory / "old/summary.tsv", directory / "new/summary.tsv"
             with patch.object(previous, "adjudicate_gene", preserved_previous_decision):
-                expected = previous.integrate_annotations(**kwargs, output_tsv=old_path)
+                previous.integrate_annotations(**kwargs, output_tsv=old_path)
             actual = current.integrate_annotations(**kwargs, output_tsv=new_path)
-            pd.testing.assert_frame_equal(actual, expected)
-            pd.testing.assert_frame_equal(actual.attrs["evidence"], expected.attrs["evidence"])
-            self.assertEqual(new_path.read_bytes(), old_path.read_bytes())
-            self.assertEqual(
-                (new_path.parent / "kolach_evidence.tsv").read_bytes(),
-                (old_path.parent / "kolach_evidence.tsv").read_bytes(),
-            )
+            self.assert_same_table(new_path, old_path, actual.summary)
+            self.assert_same_table(new_path.parent / "kolach_evidence.tsv", old_path.parent / "kolach_evidence.tsv",
+                                   actual.evidence)
         return actual
 
     def test_all_example_tool_and_policy_combinations(self):
@@ -237,20 +295,26 @@ class PipelineParity(unittest.TestCase):
                     kwargs = {tool + "_tsv": examples / (tool + "_annotations.tsv") for tool in active}
                     self.compare(**kwargs, eggnog_filter_multi=filtering, conflict_strategy=strategy)
 
+    # Per-record helpers of the reference, replaced by the hits tables and the per-gene steps.
+    REMOVED = {"adjudicate_gene", "annotate_evidence_records", "build_gene_summary_row", "disambiguate_eggnog",
+               "export_tables", "extract_deepkoala_records", "extract_eggnog_records", "extract_kofam_records",
+               "format_metric_value", "make_evidence_record", "read_eggnog_tsv", "select_kofam_scores"}
+
     def test_public_signatures(self):
-        for name, function in inspect.getmembers(previous, inspect.isfunction):
-            if not name.startswith("_"):
-                # NaN defaults do not compare equal, even for identical signatures.
-                actual = inspect.signature(getattr(current, name))
-                if name == "integrate_annotations":
-                    # Optional supplementary tables leave every original parameter intact.
-                    parameters = list(actual.parameters.values())
-                    self.assertEqual([p.name for p in parameters[-2:]], ["dbcan_tsv", "dbcan_evidence_tsv"])
-                    for parameter in parameters[-2:]:
-                        self.assertIsNone(parameter.default)
-                        self.assertEqual(parameter.kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-                    actual = actual.replace(parameters=parameters[:-2])
-                self.assertEqual(str(actual), str(inspect.signature(function)), name)
+        public = {name for name, _ in inspect.getmembers(previous, inspect.isfunction) if not name.startswith("_")}
+        self.assertEqual({name for name in public if not hasattr(current, name)}, self.REMOVED)
+        for name in sorted(public - self.REMOVED):
+            parameters = list(inspect.signature(getattr(current, name)).parameters.values())
+            if name == "integrate_annotations":
+                # Optional supplementary tables leave every original parameter intact.
+                self.assertEqual([p.name for p in parameters[-2:]], ["dbcan_tsv", "dbcan_evidence_tsv"])
+                for parameter in parameters[-2:]:
+                    self.assertIsNone(parameter.default)
+                    self.assertEqual(parameter.kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                parameters = parameters[:-2]
+            expected = inspect.signature(getattr(previous, name)).parameters.values()
+            self.assertEqual([(p.name, p.kind, p.default) for p in parameters],
+                             [(p.name, p.kind, p.default) for p in expected], name)
 
     def test_empty_and_fasta_ordering(self):
         self.compare()
@@ -318,7 +382,7 @@ class PipelineParity(unittest.TestCase):
                     conflict_strategy=strategy, heuristic_bitscore_fraction=0.8,
                     heuristic_e_value=1e-6,
                 )
-                self.assertIn("Master definition", result.iloc[0]["definition"])
+                self.assertIn("Master definition", result.summary.row(0, named=True)["definition"])
 
     def test_validation_parity(self):
         cases = [

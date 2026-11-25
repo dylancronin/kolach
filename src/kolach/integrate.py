@@ -1,28 +1,46 @@
-"""Integrate KOfam, DeepKOALA and eggNOG evidence into gene annotations."""
+"""Integrate KOfam, DeepKOALA and eggNOG evidence into one KO call per gene.
+
+The input adapters retain the best hit for each tool, gene and KO. They use
+pandas to parse the tool tables and scores, and Polars to parse E-values.
+`decide_gene` disambiguates eggNOG seed groups and resolves consensus in Python.
+Polars joins those decisions to the tool metrics and evidence. Integration
+returns both tables with the same text and missing-value marker as the TSVs.
+"""
 
 from collections import Counter
 from dataclasses import dataclass, field
-import gzip
 import math
 from pathlib import Path
 import re
-from typing import Any, Optional, Union
+from typing import NamedTuple, Optional, Union
 import warnings
 
-import numpy as np
 import pandas as pd
+import polars as pl
 
-KO_REGEX = re.compile(r"\bK\d{5}\b")
+from kolach.methods.dbcan import (
+    COMBINED_EVIDENCE_NAMES, SUMMARY_COLUMNS as DBCAN_SUMMARY_COLUMNS, read_evidence_table, read_summary_table,
+)
+from kolach.tables import PYTHON_WHITESPACE, lookup, open_text, write_text_table
+
+KO_PATTERN = r"K\d{5}"
+KO_REGEX = re.compile(rf"\b{KO_PATTERN}\b")
 _KO_DELIMITERS = re.compile(r"[,+;\s|]+")
 
-# Per-hit evidence status assigned by the adapters. heuristic_rescued is KOfam's
+# Per-hit status against the tool's own cutoffs. heuristic_rescued is KOfam's
 # own tier and is never merged with below_threshold.
 THRESHOLD_PASSING = "threshold_passing"
 HEURISTIC_RESCUED = "heuristic_rescued"
 BELOW_THRESHOLD = "below_threshold"
 UNKNOWN = "unknown"
-# Deduplication preference when one tool reports a gene/KO pair more than once.
+# When a tool reports a gene/KO pair more than once, the best status wins.
 STATUS_RANK = {THRESHOLD_PASSING: 3, HEURISTIC_RESCUED: 2, BELOW_THRESHOLD: 1, UNKNOWN: 0}
+TOOLS = ("kofam", "deepkoala", "eggnog")
+# With conflict_strategy="priority", the first of these tools with a confident call wins a conflict.
+CONFLICT_PRIORITY = ("kofam", "eggnog", "deepkoala")
+# KOfam's explicit `assignment` column (lowercased); other values fall back to the threshold.
+KOFAM_ASSIGNMENTS = {"threshold": THRESHOLD_PASSING, "*": THRESHOLD_PASSING, "rescued": HEURISTIC_RESCUED,
+                     "below_threshold": BELOW_THRESHOLD, "below": BELOW_THRESHOLD, "none": BELOW_THRESHOLD}
 
 EVIDENCE_COLUMNS = [
     "gene_id", "ko", "method", "bit_score", "e_value",
@@ -31,50 +49,60 @@ EVIDENCE_COLUMNS = [
     "deepkoala_probability", "deepkoala_threshold", "eggnog_shared_seed_hit",
     "original_status", "cross_method_status", "consensus_level", "supporting_methods",
 ]
+DBCAN_EVIDENCE_COLUMNS = ["dbcan_feature_type", *COMBINED_EVIDENCE_NAMES.values(), "dbcan_method"]
+DBCAN_FEATURE_TYPES = {"hmm": "cazy_family", "dbCANsub": "cazy_subfamily", "diamond": "cazy_alignment"}
+SUMMARY_COLUMNS = [
+    "gene_id", "accepted_ko", "alternative_kos", "definition", "alternative_definition",
+    "consensus_level", "evidence", "kofam_ko", "kofam_score_type",
+    "kofam_bit_score", "kofam_evalue", "kofam_assignment", "kofam_threshold",
+    "deepkoala_ko", "deepkoala_candidate_ko", "deepkoala_score", "deepkoala_threshold",
+    "eggnog_ko", "eggnog_candidate_ko", "eggnog_bit_score", "eggnog_evalue",
+]
+# One row per gene/KO hit of any tool; columns a tool does not report stay null.
+SOURCE = pl.Struct({"group": pl.String, "is_multi": pl.Boolean, "status": pl.String})
+HIT_SCHEMA = {
+    "gene_id": pl.String, "ko": pl.String, "method": pl.String, "original_status": pl.String,
+    "bit_score": pl.Float64, "e_value": pl.Float64, "domain_bit_score": pl.Float64, "domain_e_value": pl.Float64,
+    "score_type": pl.String, "bit_score_threshold": pl.Float64, "e_value_threshold": pl.Float64,
+    "deepkoala_probability": pl.Float64, "deepkoala_threshold": pl.Float64, "eggnog_shared_seed_hit": pl.Boolean,
+    # KOfam's own fields, for the gene summary and definitions.
+    "threshold": pl.Float64, "assignment": pl.String, "definition": pl.String,
+    "selected_bit_score": pl.Float64, "selected_e_value": pl.Float64, "selected_score_type": pl.String,
+    # eggNOG: every input row (seed group) that named this gene/KO; see `eggnog_hits`.
+    "eggnog_sources": pl.List(SOURCE),
+}
 
-def _clean_gene_ids(frame: pd.DataFrame, path: Path, method: str) -> None:
-    """Reject missing or blank gene IDs, then store them stripped."""
-    values = frame["gene_id"]
-    stripped = values.astype("string").str.strip()
-    invalid = values.isna() | stripped.eq("")
-    if invalid.any():
-        rows = ", ".join(str(i + 2) for i in values.index[invalid][:5])
-        raise ValueError(f"{method} file '{path}' contains missing or blank gene IDs at row(s): {rows}")
-    frame["gene_id"] = stripped.astype(str)
 
-def _text(value: Any, default: str = "-") -> str:
-    """Stripped text, or `default` when the value is missing or blank."""
-    return (str(value).strip() if pd.notna(value) else "") or default
+class Integration(NamedTuple):
+    """TSV text, with one summary row per gene and one evidence row per tool or dbCAN domain hit."""
 
-def parse_kos(val: Any) -> set[str]:
-    """Extract KO tokens from common tool delimiters; missing values give no KOs."""
-    if pd.isna(val):
+    summary: pl.DataFrame
+    evidence: pl.DataFrame
+
+
+# KO cells, FASTA IDs and KO definitions
+
+def parse_kos(val: Optional[str]) -> set[str]:
+    """KO tokens in a cell, split on the delimiters tools use; a missing cell has none."""
+    if val is None:
         return set()
     # Search per token so a token such as "K00001/K00002" still yields one KO.
     matches = (KO_REGEX.search(token) for token in _KO_DELIMITERS.split(str(val).strip()))
     return {match.group(0) for match in matches if match}
 
-def format_kos(kos: set[str]) -> str:
-    """Sort KO identifiers for deterministic output."""
+
+def format_kos(kos) -> str:
+    """KOs as a sorted comma-separated cell; '-' when there are none."""
     return ",".join(sorted(kos)) if kos else "-"
 
-def format_metric_value(value: Any) -> str:
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return "-"
-    return f"{numeric:.6g}" if np.isfinite(numeric) else "-"
 
 def read_fasta_ids(fasta_path: Union[str, Path]) -> list[str]:
-    """Read the first token of each header in order; duplicate IDs are an error."""
+    """The first token of each header, in order; a repeated ID is an error."""
     gene_ids = []
-    with _open_text(Path(fasta_path).expanduser().resolve()) as f:
-        for line in f:
-            if line.startswith(">"):
-                parts = line[1:].split()
-                if parts:
-                    gene_ids.append(parts[0])
-    # A repeated ID would make the gene's evidence ambiguous.
+    with open_text(Path(fasta_path).expanduser().resolve()) as handle:
+        for line in handle:
+            if line.startswith(">") and line[1:].split():
+                gene_ids.append(line[1:].split()[0])
     duplicates = [gid for gid, count in Counter(gene_ids).items() if count > 1]
     if duplicates:
         shown = ", ".join(duplicates[:5]) + (", ..." if len(duplicates) > 5 else "")
@@ -84,447 +112,346 @@ def read_fasta_ids(fasta_path: Union[str, Path]) -> list[str]:
         )
     return gene_ids
 
-def _open_text(path):
-    if path.suffix.lower() in (".gz", ".gzip"):
-        return gzip.open(path, "rt", encoding="utf-8", errors="replace")
-    return open(path, "r", encoding="utf-8", errors="replace")
 
 def load_ko_definitions(ko_list_path: Optional[Union[str, Path]]) -> dict[str, str]:
-    """Optional master definitions; unavailable files preserve the historical fallback."""
+    """KO -> definition from a KOfam ko_list (last column); missing or unreadable files give none."""
     definitions = {}
-    if not ko_list_path:
+    if not ko_list_path or not Path(ko_list_path).expanduser().is_file():
         return definitions
     path = Path(ko_list_path).expanduser().resolve()
-    if not path.is_file():
-        return definitions
-
     try:
-        with _open_text(path) as f:
-            for line in f:
+        with open_text(path) as handle:
+            for line in handle:
                 parts = line.rstrip("\r\n").split("\t")
-                if len(parts) >= 2:
-                    ko = parts[0].strip()
-                    if KO_REGEX.fullmatch(ko):
-                        definitions[ko] = parts[-1].strip()
+                if len(parts) >= 2 and KO_REGEX.fullmatch(parts[0].strip()):
+                    definitions[parts[0].strip()] = parts[-1].strip()
     except (OSError, UnicodeError) as exc:
-        warnings.warn(
-            f"Could not read KO definitions from '{path}': {exc}. "
-            "Falling back to per-tool definitions.",
-            RuntimeWarning, stacklevel=2,
-        )
+        warnings.warn(f"Could not read KO definitions from '{path}': {exc}. "
+                      "Falling back to per-tool definitions.", RuntimeWarning, stacklevel=2)
     return definitions
 
-def select_kofam_scores(
-    score_type: Optional[str], bit_score: Any, e_value: Any,
-    domain_bit_score: Any, domain_e_value: Any,
-) -> tuple[float, float, str]:
-    """Domain profiles never fall back to full-sequence metrics."""
-    kind = str(score_type).strip().lower() if pd.notna(score_type) else ""
-    if kind == "full":
-        score, evalue = bit_score, e_value
-    elif kind == "domain":
-        score, evalue = domain_bit_score, domain_e_value
-    else:
-        return np.nan, np.nan, "-"
-    selected_score = float(score) if _finite(score) else np.nan
-    selected_evalue = float(evalue) if _finite(evalue) else np.nan
-    return selected_score, selected_evalue, kind
 
-def make_evidence_record(
-    gene_id: str, ko: str, method: str, original_status: str,
-    bit_score: float = np.nan, e_value: float = np.nan,
-    domain_bit_score: float = np.nan, domain_e_value: float = np.nan,
-    score_type: str = "-", threshold: float = np.nan,
-    bit_score_threshold: float = np.nan, e_value_threshold: float = np.nan,
-    deepkoala_probability: float = np.nan, deepkoala_threshold: float = np.nan,
-    eggnog_shared_seed_hit: bool = False, shared_seed_hit: bool = False,
-    definition: str = "-", **tool_kwargs: Any,
-) -> dict[str, Any]:
-    """Normalize evidence defaults while preserving tool-specific metadata."""
-    record = {
-        "gene_id": gene_id, "ko": ko, "method": method, "original_status": original_status,
-        "bit_score": bit_score, "e_value": e_value,
-        "domain_bit_score": domain_bit_score, "domain_e_value": domain_e_value,
-        "score_type": score_type or "-", "threshold": threshold,
-        "bit_score_threshold": bit_score_threshold, "e_value_threshold": e_value_threshold,
-        "deepkoala_probability": deepkoala_probability, "deepkoala_threshold": deepkoala_threshold,
-        "eggnog_shared_seed_hit": eggnog_shared_seed_hit, "shared_seed_hit": shared_seed_hit,
-        "definition": definition,
-    }
-    record.update(tool_kwargs)
-    return record
-
-def _numeric_columns(frame, columns):
-    for column in columns:
-        frame[column] = pd.to_numeric(frame.get(column), errors="coerce")
+def get_single_ko_definition(ko: str, ko_definitions: dict, evidence_definitions: Optional[dict] = None) -> str:
+    """The ko_list definition, else the one a KOfam hit carried, else '-'."""
+    for definitions in (ko_definitions, evidence_definitions or {}):
+        definition = definitions.get(ko)
+        if definition and definition != "-":
+            return str(definition).strip()
+    return "-"
 
 
-def _deduplicate(frame, status_column, score_columns, ascending):
-    """Prefer status before metrics, breaking ties by original input order."""
-    frame["_status_rank"] = frame[status_column].map(STATUS_RANK)
-    frame["_orig_idx"] = np.arange(len(frame))
-    frame = frame.sort_values(
-        ["gene_id", "ko", "_status_rank"] + score_columns + ["_orig_idx"],
-        ascending=[True, True, False] + ascending + [True], na_position="last",
-    )
-    return frame.drop_duplicates(["gene_id", "ko"], keep="first")
+def resolve_definition_for_kos(kos, ko_definitions: dict, evidence_definitions: Optional[dict] = None) -> str:
+    """One KO's definition, or 'KO: definition' pairs for several (those without one are left out)."""
+    if len(kos) == 1:
+        return get_single_ko_definition(next(iter(kos)), ko_definitions, evidence_definitions)
+    parts = [f"{ko}: {definition}" for ko in sorted(kos)
+             if (definition := get_single_ko_definition(ko, ko_definitions, evidence_definitions)) != "-"]
+    return "; ".join(parts) or "-"
 
 
-def _rename_columns(frame, aliases, strip_hash=False):
-    """Use the first recognized alias, preserving each adapter's precedence."""
-    names = []
-    for column in frame.columns:
-        name = column.lstrip("#").strip() if strip_hash else column
-        names.append(name.lower())
-    renamed = {}
+# 1. Read: tool tables -> hits
+
+def _read_tool_table(source, **options) -> pl.DataFrame:
+    """A tool's table parsed by pandas.read_csv as text, as a polars table (null for missing cells).
+
+    pandas' parser defines how the tools' tables have always been read, and
+    irregular ones depend on it: its missing-value tokens (NA, null, ...),
+    compression inferred from the name, whitespace-only lines skipped, short
+    rows padded, a longer first row taken as an index, repeated column names
+    renamed (x.1). The table goes to polars right away.
+    """
+    frame = pd.read_csv(source, sep="\t", dtype=str, **options)
+    return pl.DataFrame({name: pl.Series(frame[name].where(frame[name].notna(), None).tolist(), dtype=pl.String)
+                         for name in frame.columns})
+
+
+def _named(table: pl.DataFrame, aliases: dict, *, legacy: dict, normalise=str.lower) -> pl.DataFrame:
+    """Select the first recognised alias, falling back to an exact legacy column name."""
+    names = {normalise(name): name for name in reversed(table.columns)}  # the first column of a normalised name
+    chosen = {}
     for target, candidates in aliases.items():
-        for candidate in candidates:
-            if candidate in names:
-                renamed[frame.columns[names.index(candidate)]] = target
-                break
-    return frame.rename(columns=renamed)
+        found = next((names[candidate] for candidate in candidates if candidate in names), None)
+        if found is None:
+            found = legacy.get(target)
+        if found in table.columns:
+            chosen[target] = found
+    return table.select(pl.col(column).alias(target) for target, column in chosen.items())
 
 
-def _is_empty_input(path):
+def _parse_numbers(table: pl.DataFrame, scores: list[str], evalues: tuple[str, ...] = ()) -> pl.DataFrame:
+    """Keep the historical pandas score rounding and parse E-values with correct rounding.
+
+    A literal that overflows (e.g. 1e400) is missing, as the historical reader
+    had it; 'inf' itself stays infinite.
+    """
+    def score(column):
+        if column not in table.columns:
+            return pl.lit(None, pl.Float64).alias(column)
+        numbers = pd.to_numeric(table[column].to_numpy(), errors="coerce")
+        return pl.Series(column, numbers, nan_to_null=True)
+
+    def evalue(column):
+        if column not in table.columns:
+            return pl.lit(None, pl.Float64).alias(column)
+        text = pl.col(column).str.strip_chars(" \t\n\r\x0b\x0c")  # the whitespace pandas' number parser skips
+        value = text.cast(pl.Float64, strict=False)
+        overflowed = value.is_infinite() & ~text.str.to_lowercase().str.contains("inf")
+        return pl.when(value.is_nan() | overflowed).then(None).otherwise(value).alias(column)
+
+    return table.with_columns(*(score(name) for name in scores), *(evalue(name) for name in evalues))
+
+
+def _strip(column: str) -> pl.Expr:
+    """The column's text stripped as Python's str.strip does."""
+    return pl.col(column).str.strip_chars(PYTHON_WHITESPACE)
+
+
+def _text(column: str) -> pl.Expr:
+    """Stripped text; missing or blank cells become '-'."""
+    stripped = _strip(column)
+    return pl.when(stripped == "").then(None).otherwise(stripped).fill_null("-").alias(column)
+
+
+def _lowered(column: str) -> pl.Expr:
+    """Stripped, lowercased text; '' when missing."""
+    return _strip(column).fill_null("").str.to_lowercase()
+
+
+def _threshold_status(score: pl.Expr, cutoff: pl.Expr) -> pl.Expr:
+    """Passing when score >= cutoff, below otherwise; unknown unless both are finite."""
+    score, cutoff = score.cast(pl.Float64), cutoff.cast(pl.Float64)
+    return (pl.when(score.is_finite() & cutoff.is_finite())
+            .then(pl.when(score >= cutoff).then(pl.lit(THRESHOLD_PASSING)).otherwise(pl.lit(BELOW_THRESHOLD)))
+            .otherwise(pl.lit(UNKNOWN)))
+
+
+def _check_gene_ids(table: pl.DataFrame, path: Path, method: str) -> pl.DataFrame:
+    """Reject missing or blank gene IDs, then strip them.
+
+    Rows are reported as 2 + the record's position, the historical numbering
+    (the file line when there are no blank or comment lines).
+    """
+    blank = table.select(_strip("gene_id").fill_null("") == "").to_series()
+    if blank.any():
+        rows = ", ".join(str(index + 2) for index in blank.arg_true()[:5].to_list())
+        raise ValueError(f"{method} file '{path}' contains missing or blank gene IDs at row(s): {rows}")
+    return table.with_columns(_strip("gene_id"))
+
+
+def _best_hits(hits: pl.DataFrame, metrics: list[tuple[str, bool]]) -> pl.DataFrame:
+    """One row per gene/KO: best status, then the metrics in order (descending if True), then input order."""
+    ranked = hits.with_columns(rank=pl.col("original_status").replace_strict(STATUS_RANK, return_dtype=pl.Int8))
+    columns = ["gene_id", "ko", "rank", *(name for name, _ in metrics)]
+    descending = [False, False, True, *(descending for _, descending in metrics)]
+    return (ranked.sort(columns, descending=descending, nulls_last=True, maintain_order=True)
+            .unique(["gene_id", "ko"], keep="first", maintain_order=True)
+            .drop("rank"))
+
+
+def _kos_column(labels: pl.Series) -> pl.Series:
+    """Each cell's KOs as a sorted list, parsing every distinct cell once."""
+    return lookup(labels, {label: sorted(parse_kos(label)) for label in labels.unique().to_list()},
+                  dtype=pl.List(pl.String))
+
+
+def _empty_hits() -> pl.DataFrame:
+    return pl.DataFrame(schema=HIT_SCHEMA)
+
+
+def _as_hits(frame: pl.DataFrame) -> pl.DataFrame:
+    """Select the hit columns, adding nulls for absent fields and retaining integer scores."""
+    return frame.select(pl.col(name) if name in frame.columns else pl.lit(None, dtype).alias(name)
+                        for name, dtype in HIT_SCHEMA.items())
+
+
+def _is_empty_input(path: Path) -> bool:
+    """An absent or zero-byte table, which a tool reports as no hits."""
     return not path.is_file() or path.stat().st_size == 0
 
 
-def _finite(value):
-    if isinstance(value, float):  # also covers np.float64
-        return math.isfinite(value)
-    return pd.notna(value) and np.isfinite(value)
+def kofam_hits(tsv_path, heuristic_bitscore_fraction: float = 0.75, heuristic_e_value: float = 1e-5) -> pl.DataFrame:
+    """KOfam hits: an explicit assignment wins over the threshold comparison.
 
-
-def _finite_values(values) -> pd.Series:
-    """Values as floats, with missing, non-numeric and infinite values as NaN."""
-    numbers = pd.to_numeric(pd.Series(values), errors="coerce").astype(float)
-    return numbers.where(np.isfinite(numbers))
-
-
-def _threshold_statuses(scores, cutoffs) -> np.ndarray:
-    """Per hit: passing when score >= cutoff, below otherwise; unknown unless both are finite."""
-    scores, cutoffs = _finite_values(scores).to_numpy(), _finite_values(cutoffs).to_numpy()
-    known = ~np.isnan(scores) & ~np.isnan(cutoffs)
-    with np.errstate(invalid="ignore"):
-        passing = scores >= cutoffs
-    return np.select([known & passing, known], [THRESHOLD_PASSING, BELOW_THRESHOLD], UNKNOWN).astype(object)
-
-
-def _lower_text(values: pd.Series) -> pd.Series:
-    """Stripped, lower-case text; missing values become ''."""
-    return values.fillna("").astype(str).str.strip().str.lower()
-
-
-def _kos_per_row(labels: pd.Series) -> pd.Series:
-    """Each row's KOs as a sorted tuple, parsing every distinct label once with `parse_kos`."""
-    parsed = {label: tuple(sorted(parse_kos(label))) for label in pd.unique(labels)}
-    return labels.map(parsed)
-
-
-def extract_kofam_records(
-    tsv_path: Union[str, Path], heuristic_bitscore_fraction: float = 0.75,
-    heuristic_e_value: float = 1e-5,
-) -> list[dict]:
-    """Explicit assignment wins over inferred full/domain profile status."""
+    Each hit is judged on its profile's score type ('full' or 'domain'); domain
+    profiles never fall back to full-sequence metrics. A heuristically rescued
+    hit reports the relaxed cutoffs it was rescued with.
+    """
     path = Path(tsv_path).expanduser().resolve()
     if _is_empty_input(path):
-        return []
-    frame = pd.read_csv(path, sep="\t", dtype=str)
-    missing = {"gene_id", "ko"} - set(frame.columns)
+        return _empty_hits()
+    table = _read_tool_table(path)
+    header = table.columns
+    missing = {"gene_id", "ko"} - set(header)
     if missing:
         raise ValueError(f"KOfam file '{path}' missing required column(s): {', '.join(sorted(missing))}")
-    if frame.empty:
-        return []
-    _clean_gene_ids(frame, path, "KOfam")
-    frame["ko"] = frame["ko"].astype(str).str.strip()
-    _numeric_columns(frame, ["bit_score", "e_value", "domain_bit_score", "domain_e_value", "threshold"])
-    for column in ("score_type", "definition", "assignment"):
-        if column not in frame.columns:
-            frame[column] = "-"
-    frame = frame[frame["ko"].str.fullmatch(KO_REGEX, na=False)].copy()
-    if frame.empty:
-        return []
-    # Each hit is judged on its profile's score type; domain profiles never fall
-    # back to full-sequence metrics (see select_kofam_scores).
-    kind = _lower_text(frame["score_type"])
-    full, domain = kind.eq("full").to_numpy(), kind.eq("domain").to_numpy()
-    frame["_sel_bit_score"] = np.where(full, _finite_values(frame["bit_score"]),
-                                       np.where(domain, _finite_values(frame["domain_bit_score"]), np.nan))
-    frame["_sel_e_value"] = np.where(full, _finite_values(frame["e_value"]),
-                                     np.where(domain, _finite_values(frame["domain_e_value"]), np.nan))
-    selected_kind = kind.where(full | domain, "-")
-    # (bit score, E-value, score type) reused by the gene summary.
-    frame["_selected"] = list(zip(frame["_sel_bit_score"].tolist(), frame["_sel_e_value"].tolist(),
-                                  selected_kind.tolist()))
-    # An explicit assignment wins over the threshold comparison.
-    assignments = {"threshold": THRESHOLD_PASSING, "*": THRESHOLD_PASSING,
-                   "rescued": HEURISTIC_RESCUED, "below_threshold": BELOW_THRESHOLD,
-                   "below": BELOW_THRESHOLD, "none": BELOW_THRESHOLD}
-    explicit = _lower_text(frame["assignment"]).map(assignments)
-    frame["_original_status"] = explicit.where(
-        explicit.notna(), pd.Series(_threshold_statuses(frame["_sel_bit_score"], frame["threshold"]), index=frame.index))
-    frame = _deduplicate(frame, "_original_status", ["_sel_bit_score", "_sel_e_value"], [False, True])
-    records = []
-    for row in frame.to_dict("records"):
-        threshold = row["threshold"]
-        rescued = row["_original_status"] == HEURISTIC_RESCUED
-        # A nonfinite rescued cutoff remains missing, as in the upstream adapter.
-        if rescued:
-            cutoff = heuristic_bitscore_fraction * threshold if _finite(threshold) else np.nan
-        else:
-            cutoff = threshold
-        records.append(make_evidence_record(
-            row["gene_id"], row["ko"], "kofam", row["_original_status"],
-            bit_score=row["bit_score"], e_value=row["e_value"],
-            domain_bit_score=row["domain_bit_score"], domain_e_value=row["domain_e_value"],
-            score_type=_text(row["score_type"]),
-            threshold=threshold, bit_score_threshold=cutoff,
-            e_value_threshold=float(heuristic_e_value) if rescued else np.nan,
-            definition=_text(row["definition"]),
-            assignment=_text(row["assignment"]),
-            # (bit score, E-value, score type) reused by the gene summary.
-            kofam_selected=row["_selected"],
-        ))
-    return records
+    if table.is_empty():
+        return _empty_hits()
+    table = _check_gene_ids(table, path, "KOfam")
+    table = _parse_numbers(table, ["bit_score", "domain_bit_score", "threshold"], ("e_value", "domain_e_value"))
+    table = table.with_columns(
+        *(pl.lit("-").alias(name) for name in ("score_type", "definition", "assignment") if name not in header),
+        ko=_strip("ko"),
+    ).filter(pl.col("ko").str.contains(rf"^{KO_PATTERN}$"))
 
-def extract_deepkoala_records(tsv_path: Union[str, Path]) -> list[dict]:
-    """Read upstream-filtered labels or predictions with threshold evidence."""
+    kind = _lowered("score_type")
+    full, domain = kind == "full", kind == "domain"
+
+    def finite(name):
+        return pl.when(pl.col(name).is_finite()).then(pl.col(name).cast(pl.Float64))
+
+    explicit = _lowered("assignment").replace_strict(KOFAM_ASSIGNMENTS, default=None, return_dtype=pl.String)
+    hits = table.with_columns(
+        selected_bit_score=pl.when(full).then(finite("bit_score")).when(domain).then(finite("domain_bit_score")),
+        selected_e_value=pl.when(full).then(finite("e_value")).when(domain).then(finite("domain_e_value")),
+        selected_score_type=pl.when(full | domain).then(kind).otherwise(pl.lit("-")),
+    ).with_columns(original_status=pl.coalesce(explicit, _threshold_status(pl.col("selected_bit_score"),
+                                                                           pl.col("threshold"))))
+    hits = _best_hits(hits, [("selected_bit_score", True), ("selected_e_value", False)])
+
+    # A rescued hit reports the relaxed cutoffs; its bit-score cutoff stays
+    # missing when the profile threshold is not finite.
+    rescued = pl.col("original_status") == HEURISTIC_RESCUED
+    threshold = pl.col("threshold")
+    relaxed = pl.when(threshold.is_finite()).then(float(heuristic_bitscore_fraction) * threshold).otherwise(None)
+    return _as_hits(hits.with_columns(
+        _text("score_type"), _text("definition"), _text("assignment"),
+        method=pl.lit("kofam"), eggnog_shared_seed_hit=pl.lit(False),
+        bit_score_threshold=pl.when(rescued).then(relaxed).otherwise(threshold),
+        e_value_threshold=pl.when(rescued).then(pl.lit(float(heuristic_e_value))).otherwise(None),
+    ))
+
+
+def deepkoala_hits(tsv_path) -> pl.DataFrame:
+    """DeepKOALA hits: '*'-annotated predictions, or a probability at or above the threshold, pass.
+
+    A two-column name/predict_label table was already filtered by DeepKOALA.
+    """
     path = Path(tsv_path).expanduser().resolve()
     if _is_empty_input(path):
-        return []
-    frame = pd.read_csv(path, sep="\t", dtype=str)
-    columns = [column.lstrip("#").strip().lower() for column in frame.columns]
-    simple = len(columns) == 2 and "name" in columns and "predict_label" in columns
-    frame = _rename_columns(frame, {
+        return _empty_hits()
+    table = _read_tool_table(path)
+    header = table.columns
+
+    def normalise(name):
+        return name.lstrip("#").strip().lower()
+
+    upstream_filtered = len(header) == 2 and {"name", "predict_label"} <= set(map(normalise, header))
+    table = _named(table, {
         "gene_id": ("name", "gene_id"), "predict_label": ("predict_label", "ko"),
-        "deepkoala_score": ("probability", "score"),
+        "deepkoala_probability": ("probability", "score"),
         "deepkoala_threshold": ("threshold",), "deepkoala_annotate": ("annotate",),
-    }, strip_hash=True)
-    if "gene_id" not in frame.columns:
+    }, legacy={"deepkoala_probability": "deepkoala_score", "deepkoala_threshold": "deepkoala_threshold",
+               "deepkoala_annotate": "deepkoala_annotate"}, normalise=normalise)
+    if "gene_id" not in table.columns:
         raise ValueError(f"DeepKOALA file '{path}' missing required 'name' or 'gene_id' column")
-    if "predict_label" not in frame.columns:
+    if "predict_label" not in table.columns:
         raise ValueError(f"DeepKOALA file '{path}' missing required 'predict_label' or 'ko' column")
-    if frame.empty:
-        return []
-    _clean_gene_ids(frame, path, "DeepKOALA")
-    _numeric_columns(frame, ["deepkoala_score", "deepkoala_threshold"])
-    if "deepkoala_annotate" not in frame.columns:
-        frame["deepkoala_annotate"] = ""
-    if simple:
-        # Two-column label tables were already filtered by DeepKOALA.
-        status = pd.Series(THRESHOLD_PASSING, index=frame.index)
-        score_type = pd.Series("upstream_filtered", index=frame.index)
+    if table.is_empty():
+        return _empty_hits()
+    table = _parse_numbers(_check_gene_ids(table, path, "DeepKOALA"),
+                           ["deepkoala_probability", "deepkoala_threshold"])
+
+    if upstream_filtered:
+        status, score_type = pl.lit(THRESHOLD_PASSING), pl.lit("upstream_filtered")
     else:
-        starred = frame["deepkoala_annotate"].fillna("").astype(str).str.strip().str.contains("*", regex=False)
-        compared = pd.Series(_threshold_statuses(frame["deepkoala_score"], frame["deepkoala_threshold"]),
-                             index=frame.index)
-        status = compared.where(~starred, THRESHOLD_PASSING)
-        score_type = pd.Series(np.where(starred | compared.ne(UNKNOWN), "probability", "-"), index=frame.index)
-    hits = pd.DataFrame({
-        "gene_id": frame["gene_id"], "ko": _kos_per_row(frame["predict_label"]), "original_status": status,
-        "score_type": score_type, "deepkoala_score": frame["deepkoala_score"],
-        "deepkoala_threshold": frame["deepkoala_threshold"],
-    }).explode("ko")
-    hits = hits[hits["ko"].notna()].reset_index(drop=True)
-    if hits.empty:
-        return []
-    frame = _deduplicate(hits, "original_status", ["deepkoala_score"], [False])
-    records = []
-    for row in frame.to_dict("records"):
-        records.append(make_evidence_record(
-            row["gene_id"], row["ko"], "deepkoala", row["original_status"],
-            score_type=row["score_type"], deepkoala_probability=row["deepkoala_score"],
-            deepkoala_threshold=row["deepkoala_threshold"],
-        ))
-    return records
+        starred = (_lowered("deepkoala_annotate").str.contains("*", literal=True)
+                   if "deepkoala_annotate" in table.columns
+                   else pl.lit(False))
+        compared = _threshold_status(pl.col("deepkoala_probability"), pl.col("deepkoala_threshold"))
+        status = pl.when(starred).then(pl.lit(THRESHOLD_PASSING)).otherwise(compared)
+        score_type = pl.when(starred | (compared != UNKNOWN)).then(pl.lit("probability")).otherwise(pl.lit("-"))
+    hits = (table.with_columns(original_status=status, score_type=score_type,
+                               ko=_kos_column(table["predict_label"]))
+            .explode("ko").drop_nulls("ko"))
+    hits = _best_hits(hits, [("deepkoala_probability", True)])
+    return _as_hits(hits.with_columns(method=pl.lit("deepkoala"), eggnog_shared_seed_hit=pl.lit(False)))
 
-def read_eggnog_tsv(tsv_path: Union[str, Path]) -> pd.DataFrame:
-    """Read native or normalized headers, skipping metadata, comments and blanks."""
-    path = Path(tsv_path).expanduser().resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"eggNOG file not found: '{path}'")
-    if path.stat().st_size == 0:
-        raise ValueError(f"eggNOG annotations file is empty (0 bytes): '{path}'")
 
-    header_line = None
-    skip_indices: list[int] = []
-    with _open_text(path) as f:
-        for idx, line in enumerate(f):
+def _eggnog_layout(path: Path) -> tuple[Optional[str], list[int]]:
+    """(header line, indices of the lines to skip) of an emapper table.
+
+    Blank and '##' lines are skipped, and so are other '#' lines except the
+    header: the first '#query' / '#gene_id' line, or the first line not
+    starting with '#'.
+    """
+    header, skipped = None, []
+    with open_text(path) as handle:
+        for index, line in enumerate(handle):
             stripped = line.strip()
             if not stripped or stripped.startswith("##"):
-                skip_indices.append(idx)
-            elif header_line is None:
-                if stripped.startswith("#"):
-                    first_cell = re.sub(r"\s+", "", stripped.split("\t")[0].lower())
-                    if first_cell not in ("#query", "#gene_id"):
-                        skip_indices.append(idx)
-                        continue
-                header_line = line.rstrip("\r\n")
-                header_idx = idx
+                skipped.append(index)
+            elif header is None:
+                first_cell = re.sub(r"\s+", "", stripped.split("\t")[0].lower())
+                if stripped.startswith("#") and first_cell not in ("#query", "#gene_id"):
+                    skipped.append(index)
+                    continue
+                header = line.rstrip("\r\n")
+                skipped.append(index)
             elif stripped.startswith("#"):
-                skip_indices.append(idx)
+                skipped.append(index)
+    return header, skipped
 
-    if header_line is None:
-        raise ValueError(f"eggNOG annotations file contains no valid header: '{path}'")
 
-    raw_cols = header_line.split("\t")
-    clean_cols = [c.lstrip("#").strip() for c in raw_cols]
+def eggnog_hits(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) -> pl.DataFrame:
+    """eggNOG hits; every input row is one seed source of its KOs.
 
-    cols_lower = [c.lower() for c in clean_cols]
-    has_id = any(c in cols_lower for c in ("query", "gene_id"))
-    has_ko = any(c in cols_lower for c in ("kegg_ko", "ko"))
-    if not has_id or not has_ko:
-        raise ValueError(
-            f"eggNOG annotations file '{path}' missing required identifying ('query'/'gene_id') "
-            f"or KO ('kegg_ko'/'ko') column (found columns: {clean_cols})"
-        )
-
-    skip_rows = sorted(set(skip_indices) | {header_idx})
-    with _open_text(path) as f:
-        df = pd.read_csv(f, sep="\t", header=None, names=clean_cols, dtype=str, skiprows=skip_rows)
-
-    if df.empty:
-        return pd.DataFrame(columns=clean_cols)
-    return df
-
-def extract_eggnog_records(
-    tsv_path: Union[str, Path], min_bitscore: float = 60.0, max_evalue: float = 1e-5,
-) -> list[dict]:
-    """Rank duplicate hits but retain all seed sources for group disambiguation."""
+    A row naming several KOs is a multi-KO seed group, narrowed later per gene;
+    all sources of a gene/KO are kept for that step.
+    """
     path = Path(tsv_path).expanduser().resolve()
     if _is_empty_input(path):
-        return []
-    frame = read_eggnog_tsv(path)
-    if frame.empty:
-        return []
-    frame = _rename_columns(frame, {
-        "gene_id": ("query", "gene_id"), "eggnog_raw_ko": ("kegg_ko", "ko"),
-        "eggnog_bit_score": ("score",), "eggnog_evalue": ("evalue",),
-    })
-    _clean_gene_ids(frame, path, "eggNOG")
-    _numeric_columns(frame, ["eggnog_bit_score", "eggnog_evalue"])
-    bit_scores, e_values = _finite_values(frame["eggnog_bit_score"]), _finite_values(frame["eggnog_evalue"])
-    known = (bit_scores.notna() & e_values.notna()).to_numpy()
-    passing = (bit_scores.ge(min_bitscore) & e_values.le(max_evalue)).to_numpy()
-    status = np.select([known & passing, known], [THRESHOLD_PASSING, BELOW_THRESHOLD], UNKNOWN).astype(object)
-    hits = pd.DataFrame({
-        "gene_id": frame["gene_id"].to_numpy(), "ko": _kos_per_row(frame["eggnog_raw_ko"]).to_numpy(),
-        "original_status": status, "bit_score": frame["eggnog_bit_score"].to_numpy(),
-        "e_value": frame["eggnog_evalue"].to_numpy(), "_row": np.arange(len(frame)),
-    })
-    # Every input row is one seed source. A row naming several KOs is a
-    # multi-KO seed group, disambiguated later; all sources of a gene/KO are kept.
-    sources = [{"group": f"en_row{index}", "is_multi": len(kos) > 1, "status": row_status}
-               for index, (kos, row_status) in enumerate(zip(hits["ko"], hits["original_status"]))]
-    hits = hits.explode("ko")
-    hits = hits[hits["ko"].notna()].reset_index(drop=True)
-    if hits.empty:
-        return []
-    sources_by_hit = {}
-    for gene_id, ko, index in zip(hits["gene_id"], hits["ko"], hits["_row"]):
-        sources_by_hit.setdefault((gene_id, ko), []).append(sources[index])
-    hits = hits.drop(columns="_row")
-    frame = _deduplicate(hits, "original_status", ["bit_score", "e_value"], [False, True])
-    records = []
-    for row in frame.to_dict("records"):
-        sources = sources_by_hit[(row["gene_id"], row["ko"])]
-        shared = any(source["is_multi"] for source in sources)
-        records.append(make_evidence_record(
-            row["gene_id"], row["ko"], "eggnog", row["original_status"],
-            bit_score=row["bit_score"], e_value=row["e_value"], score_type="seed_hit",
-            threshold=min_bitscore, bit_score_threshold=min_bitscore, e_value_threshold=max_evalue,
-            eggnog_shared_seed_hit=shared, shared_seed_hit=shared,
-            eggnog_sources=sources, definition="-",
-        ))
-    return records
+        return _empty_hits()
+    header, skipped = _eggnog_layout(path)
+    if header is None:
+        raise ValueError(f"eggNOG annotations file contains no valid header: '{path}'")
+    columns = [name.lstrip("#").strip() for name in header.split("\t")]
+    lowered = [name.lower() for name in columns]
+    if not {"query", "gene_id"} & set(lowered) or not {"kegg_ko", "ko"} & set(lowered):
+        raise ValueError(
+            f"eggNOG annotations file '{path}' missing required identifying ('query'/'gene_id') "
+            f"or KO ('kegg_ko'/'ko') column (found columns: {columns})"
+        )
+    # emapper tables were always decoded leniently (bad bytes replaced, a byte-order mark kept).
+    with open_text(path) as handle:
+        table = _read_tool_table(handle, header=None, names=columns, skiprows=skipped)
+    if table.is_empty():
+        return _empty_hits()
+    table = _named(table, {"gene_id": ("query", "gene_id"), "raw_ko": ("kegg_ko", "ko"),
+                           "bit_score": ("score",), "e_value": ("evalue",)},
+                   legacy={"bit_score": "eggnog_bit_score", "e_value": "eggnog_evalue"})
+    table = _parse_numbers(_check_gene_ids(table, path, "eggNOG"), ["bit_score"], ("e_value",))
 
-def get_single_ko_definition(
-    ko: str,
-    ko_definitions: dict[str, str],
-    evidence_definitions: Optional[dict[str, str]] = None,
-) -> str:
-    if ko in ko_definitions and ko_definitions[ko] and ko_definitions[ko] != "-":
-        return str(ko_definitions[ko]).strip()
-    if evidence_definitions and ko in evidence_definitions:
-        edef = evidence_definitions[ko]
-        if edef and edef != "-":
-            return str(edef).strip()
-    return "-"
+    bit_score, e_value = pl.col("bit_score"), pl.col("e_value")
+    known = bit_score.is_finite() & e_value.is_finite()
+    passing = (bit_score >= float(min_bitscore)) & (e_value <= float(max_evalue))
+    rows = table.with_columns(
+        kos=_kos_column(table["raw_ko"]),
+        original_status=pl.when(known & passing)
+                          .then(pl.lit(THRESHOLD_PASSING))
+                          .when(known).then(pl.lit(BELOW_THRESHOLD)).otherwise(pl.lit(UNKNOWN)),
+    ).with_row_index("input_row")
+    rows = rows.with_columns(is_multi=pl.col("kos").list.len() > 1).with_columns(
+        source=pl.struct(group=pl.format("en_row{}", "input_row"), is_multi="is_multi", status="original_status"))
+    hits = rows.explode("kos").drop_nulls("kos").rename({"kos": "ko"})
+    sources = hits.group_by("gene_id", "ko", maintain_order=True).agg(
+        eggnog_sources=pl.col("source"), eggnog_shared_seed_hit=pl.col("is_multi").any())
+    hits = _best_hits(hits.drop("source", "is_multi"), [("bit_score", True), ("e_value", False)])
+    hits = hits.join(sources, on=["gene_id", "ko"], how="left", maintain_order="left")
+    return _as_hits(hits.with_columns(
+        method=pl.lit("eggnog"), score_type=pl.lit("seed_hit"),
+        bit_score_threshold=pl.lit(float(min_bitscore)), e_value_threshold=pl.lit(float(max_evalue)),
+    ))
 
-def resolve_definition_for_kos(
-    kos: set[str],
-    ko_definitions: dict[str, str],
-    evidence_definitions: Optional[dict[str, str]] = None,
-) -> str:
-    if not kos:
-        return "-"
-    sorted_kos = sorted(kos)
-    if len(sorted_kos) == 1:
-        return get_single_ko_definition(sorted_kos[0], ko_definitions, evidence_definitions)
 
-    parts = []
-    for k in sorted_kos:
-        d = get_single_ko_definition(k, ko_definitions, evidence_definitions)
-        if d != "-":
-            parts.append(f"{k}: {d}")
-    return "; ".join(parts) if parts else "-"
-
-def disambiguate_eggnog(
-    en_agreed: set[str],
-    tool_recs: dict[str, list[dict]],
-    active_tools: list[str],
-    confident_kos: dict[str, set[str]],
-    candidate_kos: dict[str, set[str]],
-    rescued_kos: dict[str, set[str]],
-    eggnog_filter_multi: str = "disambiguate",
-) -> tuple[set[str], set[str], set[Any], set[Any]]:
-    """Narrow passing seed groups independently; singleton sources protect KOs."""
-    narrowed_groups: set[Any] = set()
-    unresolved_groups: set[Any] = set()
-    if "eggnog" not in active_tools or not en_agreed:
-        return en_agreed, set(), narrowed_groups, unresolved_groups
-
-    groups: dict[Any, set[str]] = {}
-    singleton_support: set[str] = set()
-    for r in tool_recs.get("eggnog", []):
-        for source in r["eggnog_sources"]:
-            if source["status"] != THRESHOLD_PASSING:
-                continue
-            if source["is_multi"]:
-                groups.setdefault(source["group"], set()).add(r["ko"])
-            else:
-                singleton_support.add(r["ko"])
-
-    retained = (en_agreed - set().union(*groups.values())) | singleton_support
-    trusted_other, candidate_other = set(), set()
-    for tool in active_tools:
-        if tool != "eggnog":
-            trusted_other.update(confident_kos.get(tool, set()))
-            candidate_other.update(rescued_kos.get(tool, set()))
-            candidate_other.update(candidate_kos.get(tool, set()))
-
-    for group_id, group_kos in groups.items():
-        kept = group_kos
-        if eggnog_filter_multi == "disambiguate" and len(group_kos) > 1:
-            overlap = (group_kos & trusted_other) or (group_kos & candidate_other)
-            if overlap:
-                kept = overlap
-                narrowed_groups.add(group_id)
-            else:
-                unresolved_groups.add(group_id)
-        retained |= kept
-
-    en_agreed = en_agreed & retained
-    # Drop a KO globally only when none of its independent sources survives.
-    en_dropped = set(confident_kos.get("eggnog", set())) - en_agreed
-    return en_agreed, en_dropped, narrowed_groups, unresolved_groups
+# 2. Decide: the consensus rules for one gene
 
 @dataclass(slots=True)
 class GeneAnnotation:
-    """One gene's evidence and the results filled in by the integration steps.
+    """One gene's hits and the results filled in by the decision steps.
 
-    Records are borrowed from the input adapters. Only this gene's indexes and
-    decisions live here; output rows are emitted before processing the next gene.
+    `records` are the gene's hits as dictionaries with hit (its row in the
+    hits table), gene_id, method, ko, original_status and eggnog_sources
+    (eggNOG only).
     """
     gene_id: str
     records: list[dict]
@@ -544,13 +471,18 @@ class GeneAnnotation:
     evidence: str = "-"
 
 
+def decide_gene(gene: GeneAnnotation, eggnog_filter_multi="disambiguate", conflict_strategy="multiple") -> None:
+    """Categorise the gene's hits, narrow eggNOG seed groups, then apply the consensus rules."""
+    _categorize_gene(gene)
+    _disambiguate_gene(gene, eggnog_filter_multi)
+    _resolve_gene(gene, conflict_strategy)
+
+
 def _categorize_gene(gene):
+    """Index each tool's KOs by status: confident (passing), candidates (below), rescued (KOfam)."""
     gene.tool_records = {tool: [] for tool in gene.active_tools}
-    categories = {
-        THRESHOLD_PASSING: gene.confident,
-        BELOW_THRESHOLD: gene.candidates,
-        HEURISTIC_RESCUED: gene.rescued,
-    }
+    categories = {THRESHOLD_PASSING: gene.confident, BELOW_THRESHOLD: gene.candidates,
+                  HEURISTIC_RESCUED: gene.rescued}
     for record in gene.records:
         tool = record["method"]
         if tool not in gene.tool_records:
@@ -562,17 +494,52 @@ def _categorize_gene(gene):
             gene.supporting.setdefault(record["ko"], set()).add(tool)
 
 
-def _disambiguate_gene(gene, strategy):
-    retained, dropped, narrowed, unresolved = disambiguate_eggnog(
-        set(gene.confident.get("eggnog", set())), gene.tool_records,
-        gene.active_tools, gene.confident, gene.candidates, gene.rescued, strategy,
-    )
-    gene.eggnog_retained = retained
-    gene.eggnog_dropped = dropped
-    gene.narrowed_groups = narrowed
-    gene.unresolved_groups = unresolved
-    if retained:
-        gene.confident["eggnog"] = retained
+def _disambiguate_gene(gene, eggnog_filter_multi):
+    """Narrow each passing multi-KO eggNOG seed group to the KOs other tools support.
+
+    Groups are narrowed independently: to the KOs other tools call confidently,
+    else to their candidates or rescues; a group no other tool supports is
+    unresolved and kept whole. With eggnog_filter_multi='none' every group is
+    kept whole and none is marked unresolved. A KO named alone by any passing
+    row is protected. An eggNOG KO is dropped only when none of its sources
+    survives.
+    """
+    passing = set(gene.confident.get("eggnog", set()))
+    if "eggnog" not in gene.active_tools or not passing:
+        return
+    groups: dict[str, set[str]] = {}
+    singleton_support: set[str] = set()
+    for record in gene.tool_records.get("eggnog", []):
+        for source in record["eggnog_sources"]:
+            if source["status"] != THRESHOLD_PASSING:
+                continue
+            if source["is_multi"]:
+                groups.setdefault(source["group"], set()).add(record["ko"])
+            else:
+                singleton_support.add(record["ko"])
+
+    trusted_other, candidate_other = set(), set()
+    for tool in gene.active_tools:
+        if tool != "eggnog":
+            trusted_other |= gene.confident.get(tool, set())
+            candidate_other |= gene.rescued.get(tool, set()) | gene.candidates.get(tool, set())
+
+    retained = (passing - set().union(*groups.values())) | singleton_support
+    for group_id, group_kos in groups.items():
+        kept = group_kos
+        if eggnog_filter_multi == "disambiguate" and len(group_kos) > 1:
+            overlap = (group_kos & trusted_other) or (group_kos & candidate_other)
+            if overlap:
+                kept = overlap
+                gene.narrowed_groups.add(group_id)
+            else:
+                gene.unresolved_groups.add(group_id)
+        retained |= kept
+
+    gene.eggnog_retained = passing & retained
+    gene.eggnog_dropped = passing - gene.eggnog_retained
+    if gene.eggnog_retained:
+        gene.confident["eggnog"] = gene.eggnog_retained
 
 
 def _secondary(gene, tool):
@@ -596,12 +563,22 @@ def _set_decision(gene, selected, alternatives, level, evidence):
     gene.evidence = evidence
 
 
-def _resolve_gene(gene, conflict_strategy="multiple", priority_order=None):
-    calls = {tool: gene.confident[tool] for tool in gene.active_tools
-             if tool in gene.confident}
+def _resolve_gene(gene, conflict_strategy="multiple"):
+    """The consensus rules: set the gene's accepted KO, alternatives, consensus level and evidence.
+
+    Without confident calls, KOfam's rescues decide (corroborated by candidates:
+    dual_candidate; alone: single_tool), else DeepKOALA and eggNOG candidates
+    that agree (dual_candidate), else nothing (unannotated). One confident tool
+    gives single_tool, or single_tool_with_candidate when another tool's
+    candidate or rescue agrees. With several, KOs every tool calls win
+    (unanimous when all active tools call them, else majority), then KOs two
+    tools call (majority); otherwise it is a conflict, which the priority
+    strategy settles with `CONFLICT_PRIORITY`.
+    """
+    calls = {tool: gene.confident[tool] for tool in gene.active_tools if tool in gene.confident}
     dropped = gene.eggnog_dropped
     if not calls:
-        kofam, deepkoala, eggnog = (_secondary(gene, tool) for tool in ("kofam", "deepkoala", "eggnog"))
+        kofam, deepkoala, eggnog = (_secondary(gene, tool) for tool in TOOLS)
         # Preserve the scientific policy: KOfam rescue takes precedence even
         # when DeepKOALA and eggNOG agree on a different candidate.
         if kofam:
@@ -644,206 +621,298 @@ def _resolve_gene(gene, conflict_strategy="multiple", priority_order=None):
     if selected:
         level = "unanimous" if common and len(calls) == len(gene.active_tools) else "majority"
         supporters = sorted(tool for tool, kos in calls.items() if kos & selected)
-        _set_decision(gene, selected, (all_calls - selected) | dropped,
-                      level, ",".join(supporters))
+        _set_decision(gene, selected, (all_calls - selected) | dropped, level, ",".join(supporters))
     elif conflict_strategy == "priority":
-        if priority_order is None:
-            priority_order = [tool for tool in ("kofam", "eggnog", "deepkoala")
-                              if tool in gene.active_tools]
-        tool = next((tool for tool in priority_order if tool in calls), next(iter(calls)))
+        tool = next(tool for tool in CONFLICT_PRIORITY if tool in calls)
         _set_decision(gene, calls[tool], all_calls | dropped, "conflict_priority", tool)
     else:
         _set_decision(gene, set(), all_calls | dropped, "conflict", ",".join(sorted(calls)))
 
-def adjudicate_gene(
-    active_tools: list[str], confident_kos: dict[str, set[str]],
-    candidate_kos: dict[str, set[str]], rescued_kos: dict[str, set[str]],
-    en_dropped: set[str], conflict_strategy: str = "multiple",
-    priority_order: Optional[list[str]] = None,
-) -> tuple[str, set[str], str, str]:
-    """Compatibility entry point for callers supplying categorized KO sets."""
-    gene = GeneAnnotation("", [], active_tools)
-    gene.confident = confident_kos
-    gene.candidates = candidate_kos
-    gene.rescued = rescued_kos
-    gene.eggnog_dropped = en_dropped
-    _resolve_gene(gene, conflict_strategy, priority_order)
-    return gene.accepted_ko, gene.alternatives, gene.consensus_level, gene.evidence
 
-def _summary_metric(records, key, numeric=True):
-    """A scalar for one hit, otherwise KO-qualified values in record order."""
-    if not records:
-        return np.nan if numeric else "-"
-    if len(records) == 1:
-        return records[0][key]
-    values = []
-    for record in records:
-        value = format_metric_value(record[key]) if numeric else str(record[key])
-        values.append(f"{record['ko']}:{value}")
-    return ",".join(values)
+def cross_method_status(gene: GeneAnnotation, record: dict) -> str:
+    """How one hit relates to the gene's decision (the evidence table's cross_method_status).
 
-
-def _build_summary(gene, master_ko_defs, evidence_defs):
-    accepted = {gene.accepted_ko} if gene.accepted_ko != "-" else set()
-    row = {
-        "gene_id": gene.gene_id,
-        "accepted_ko": gene.accepted_ko,
-        "alternative_kos": format_kos(gene.alternatives),
-        "definition": resolve_definition_for_kos(accepted, master_ko_defs, evidence_defs),
-        "alternative_definition": resolve_definition_for_kos(gene.alternatives, master_ko_defs, evidence_defs),
-        "consensus_level": gene.consensus_level,
-        "evidence": gene.evidence,
-    }
-    kofam = []
-    for record in gene.tool_records.get("kofam", []):
-        if record["original_status"] not in (THRESHOLD_PASSING, HEURISTIC_RESCUED):
-            continue
-        # Records from the KOfam adapter carry their selection; others recompute it.
-        bit_score, e_value, score_type = record.get("kofam_selected") or select_kofam_scores(
-            record.get("score_type"), record.get("bit_score"), record.get("e_value"),
-            record.get("domain_bit_score"), record.get("domain_e_value"),
-        )
-        kofam.append({
-            "ko": record["ko"], "score_type": score_type,
-            "bit_score": bit_score, "e_value": e_value,
-            "assignment": str(record["assignment"]), "threshold": record["threshold"],
-        })
-    row["kofam_ko"] = format_kos({record["ko"] for record in kofam})
-    # score_type historically has no KO prefix and follows sorted KO order.
-    types = {record["ko"]: record["score_type"] for record in kofam}
-    row["kofam_score_type"] = ",".join(types[ko] for ko in sorted(types)) or "-"
-    for column, key, numeric in [
-        ("kofam_bit_score", "bit_score", True), ("kofam_evalue", "e_value", True),
-        ("kofam_assignment", "assignment", False), ("kofam_threshold", "threshold", True),
-    ]:
-        row[column] = _summary_metric(kofam, key, numeric)
-    for tool, metrics in [
-        ("deepkoala", [("deepkoala_score", "deepkoala_probability"), ("deepkoala_threshold", "deepkoala_threshold")]),
-        ("eggnog", [("eggnog_bit_score", "bit_score"), ("eggnog_evalue", "e_value")]),
-    ]:
-        records = sorted(
-            (record for record in gene.tool_records.get(tool, [])
-             if record["original_status"] in (THRESHOLD_PASSING, BELOW_THRESHOLD)),
-            key=lambda record: record["ko"],
-        )
-        if tool == "eggnog":
-            passing = gene.eggnog_retained
-        else:
-            passing = {record["ko"] for record in records if record["original_status"] == THRESHOLD_PASSING}
-        row[tool + "_ko"] = format_kos(passing)
-        row[tool + "_candidate_ko"] = format_kos({record["ko"] for record in records})
-        for column, key in metrics:
-            row[column] = _summary_metric(records, key)
-    return row
-
-def build_gene_summary_row(
-    gid: str, accepted_ko: str, alt_set: set[str], consensus_level: str,
-    evidence_str: str, tool_recs: dict[str, list[dict]], en_agreed: set[str],
-    master_ko_defs: dict[str, str], evidence_defs: dict[str, str],
-) -> dict[str, Any]:
-    """Compatibility entry point for an already adjudicated gene."""
-    gene = GeneAnnotation(gid, [], [])
-    gene.tool_records = tool_recs
-    gene.accepted_ko = accepted_ko
-    gene.alternatives = alt_set
-    gene.consensus_level = consensus_level
-    gene.evidence = evidence_str
-    gene.eggnog_retained = en_agreed
-    return _build_summary(gene, master_ko_defs, evidence_defs)
-
-def _cross_status(gene, record, supporting, accepted):
+    "rescued" means a below-threshold hit that other tools support; it is not
+    KOfam's own heuristic_rescued tier, which is reported as such.
+    """
     ko, method, status = record["ko"], record["method"], record["original_status"]
     if status == UNKNOWN:
         return UNKNOWN
     if method == "eggnog" and ko in gene.eggnog_dropped:
         return "disambiguated_dropped"
-    if ko in accepted:
+    if ko == gene.accepted_ko:
         if status == HEURISTIC_RESCUED:
             return HEURISTIC_RESCUED
         if status == BELOW_THRESHOLD:
             return "rescued"
-        if status == THRESHOLD_PASSING:
-            if method == "eggnog" and _has_source(record, gene.narrowed_groups):
-                return "disambiguated_retained"
-            return "accepted"
-        return UNKNOWN
+        if method == "eggnog" and _has_source(record, gene.narrowed_groups):
+            return "disambiguated_retained"
+        return "accepted"
     if ko in gene.alternatives:
         if status == HEURISTIC_RESCUED:
             return HEURISTIC_RESCUED
         if status == BELOW_THRESHOLD:
-            return "rescued" if supporting else "below_threshold_unrescued"
-        if status == THRESHOLD_PASSING:
-            if gene.consensus_level.startswith("conflict"):
-                return "conflict"
-            if method == "eggnog" and _has_source(record, gene.unresolved_groups):
-                return "unresolved_multi_ko"
-            return "alternative"
-        return UNKNOWN
+            return "rescued" if supporting_methods(gene, record) else "below_threshold_unrescued"
+        if gene.consensus_level.startswith("conflict"):
+            return "conflict"
+        if method == "eggnog" and _has_source(record, gene.unresolved_groups):
+            return "unresolved_multi_ko"
+        return "alternative"
     return "below_threshold_unrescued" if status == BELOW_THRESHOLD else "unselected"
 
 
+def supporting_methods(gene: GeneAnnotation, record: dict) -> set[str]:
+    """The other tools that report this hit's KO with a known status."""
+    return gene.supporting.get(record["ko"], set()) - {record["method"]}
+
+
 def _has_source(record, groups):
-    for source in record.get("eggnog_sources", []):
-        if source["group"] in groups and source["status"] == THRESHOLD_PASSING:
-            return True
-    return False
+    """Whether a passing eggNOG source of the hit belongs to one of `groups`."""
+    return any(source["group"] in groups and source["status"] == THRESHOLD_PASSING
+               for source in record.get("eggnog_sources") or [])
 
 
-def _build_audit(gene, accepted=None):
-    if accepted is None:
-        accepted = {gene.accepted_ko} if gene.accepted_ko != "-" else set()
-    rows = []
-    for record in gene.records:
-        supporting = gene.supporting.get(record["ko"], set()) - {record["method"]}
-        row = {column: record.get(column, np.nan) for column in EVIDENCE_COLUMNS}
-        row.update({
-            "gene_id": gene.gene_id, "consensus_level": gene.consensus_level,
-            "cross_method_status": _cross_status(gene, record, supporting, accepted),
-            "supporting_methods": ",".join(sorted(supporting)) or "-",
-        })
-        rows.append(row)
-    return rows
+# 3. Summarise: gene and evidence tables (as written text)
 
-def annotate_evidence_records(
-    gid: str, recs: list[dict], tool_recs: dict[str, list[dict]],
-    active_tools: list[str], accepted_set: set[str], alt_set: set[str],
-    accepted_ko: str, consensus_level: str, en_dropped: set[str],
-    narrowed_eggnog_groups: set[Any], unresolved_eggnog_groups: set[Any],
-) -> list[dict]:
-    """Compatibility entry point for callers with an existing decision."""
-    gene = GeneAnnotation(gid, recs, active_tools)
-    # Supporting records may differ from recs in this legacy helper interface.
-    for tool in active_tools:
-        for record in tool_recs.get(tool, []):
-            if record["original_status"] in (THRESHOLD_PASSING, HEURISTIC_RESCUED, BELOW_THRESHOLD):
-                gene.supporting.setdefault(record["ko"], set()).add(tool)
-    gene.accepted_ko = accepted_ko
-    gene.alternatives = alt_set
-    gene.consensus_level = consensus_level
-    gene.eggnog_dropped = en_dropped
-    gene.narrowed_groups = narrowed_eggnog_groups
-    gene.unresolved_groups = unresolved_eggnog_groups
-    return _build_audit(gene, accepted_set)
+def _format_numbers(values: pl.Series, format) -> pl.Series:
+    """`format` of each number, called once per distinct value; '-' when missing.
 
-def export_tables(
-    result_df: pd.DataFrame, evidence_df: pd.DataFrame,
-    output_tsv: Optional[Union[str, Path]] = None,
-    evidence_tsv: Optional[Union[str, Path]] = None,
-) -> None:
-    """Write both tables, preserving scalar float and boolean formatting."""
-    if output_tsv and evidence_tsv is None:
-        evidence_tsv = Path(output_tsv).expanduser().resolve().parent / "kolach_evidence.tsv"
-    for frame, destination in [(result_df, output_tsv), (evidence_df, evidence_tsv)]:
-        if not destination:
-            continue
-        path = Path(destination).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Float columns are written with str() of each value, as the historical
-        # Series.astype(str) export did, and missing values as '-'. (numpy's own
-        # array formatting differs for subnormals once a library such as pyhmmer
-        # has enabled flush-to-zero in the process.)
-        with open(path, "w", encoding="utf-8", newline="") as handle:
-            frame.to_csv(handle, sep="\t", index=False, lineterminator="\n", na_rep="-", float_format=str)
+    0.0 and -0.0 are one distinct value (to polars and to a dict), so a zero
+    is formatted by its sign.
+    """
+    distinct = {value: format(value) for value in values.drop_nulls().unique().to_list()}
+    frame = pl.DataFrame({"value": values, "text": lookup(values, distinct, dtype=pl.String)})
+    value = pl.col("value")
+    return frame.select(
+        pl.when(value == 0).then(pl.when(1 / value < 0).then(pl.lit(format(-0.0))).otherwise(pl.lit(format(0.0))))
+        .otherwise(pl.col("text")).fill_null("-")
+    ).to_series().alias(values.name)
+
+
+def _float_text(values: pl.Series) -> pl.Series:
+    """Each number as Python writes it (str), '-' when missing."""
+    if values.dtype.is_integer():
+        # Keep every integer digit even outside the exact range of Float64.
+        return (values.cast(pl.String) + ".0").fill_null("-")
+    return _format_numbers(values, str)
+
+
+def _short_float_text(values: pl.Series) -> pl.Series:
+    """Each number with 6 significant digits, '-' when missing or infinite."""
+    return _format_numbers(values, lambda value: f"{value:.6g}" if math.isfinite(value) else "-")
+
+
+def _with_metric_text(hits: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
+    """Add the two text forms `_metric` writes for each column: `<column>:alone` and `<column>:in_list`.
+
+    The gene table has always written a gene's only hit in full (Python's
+    str) but each value in a 'KO:value' list with 6 significant digits. Text
+    columns are written as they are in both forms.
+    """
+    def forms(name):
+        if hits[name].dtype == pl.String:
+            return hits[name], hits[name]
+        return _float_text(hits[name]), _short_float_text(hits[name])
+
+    return hits.with_columns(
+        column.alias(f"{name}:{form}") for name in columns for form, column in zip(("alone", "in_list"), forms(name)))
+
+
+def _metric(name: str) -> pl.Expr:
+    """A tool's metric for a gene: its only hit's value, else 'KO:value' pairs in KO order."""
+    pairs = pl.concat_str("ko", pl.lit(":"), pl.col(f"{name}:in_list")).sort_by("ko").str.join(",")
+    return pl.when(pl.len() == 1).then(pl.col(f"{name}:alone").first()).otherwise(pairs)
+
+
+def _sorted_kos(condition: pl.Expr = pl.lit(True)) -> pl.Expr:
+    """The group's KOs (those meeting `condition`) sorted and comma-separated; '-' when none."""
+    kos = pl.col("ko").filter(condition).sort().str.join(",")
+    return pl.when(kos == "").then(pl.lit("-")).otherwise(kos)
+
+
+def _tool_summaries(tool_hits: dict[str, pl.DataFrame]) -> list[pl.DataFrame]:
+    """Per gene, each tool's KOs and metrics.
+
+    KOfam reports its passing and rescued hits, with the score its profile
+    type selects; DeepKOALA and eggNOG their passing and below-threshold hits
+    (eggNOG's passing KOs, after disambiguation, come from the decisions).
+    """
+    empty = _empty_hits()
+
+    def grouped_hits(tool, statuses, metrics):
+        # Use each tool's own metric types before concatenation widens them.
+        selected = tool_hits.get(tool, empty).filter(pl.col("original_status").is_in(statuses))
+        return _with_metric_text(selected, metrics).group_by("gene_id", maintain_order=True)
+
+    kofam = grouped_hits("kofam", [THRESHOLD_PASSING, HEURISTIC_RESCUED],
+                         ["selected_bit_score", "selected_e_value", "assignment", "threshold"]).agg(
+        kofam_ko=_sorted_kos(),
+        # The score types have always been listed in KO order without KO prefixes.
+        kofam_score_type=pl.col("selected_score_type").sort_by("ko").str.join(","),
+        kofam_bit_score=_metric("selected_bit_score"),
+        kofam_evalue=_metric("selected_e_value"),
+        kofam_assignment=_metric("assignment"),
+        kofam_threshold=_metric("threshold"))
+    deepkoala = grouped_hits("deepkoala", [THRESHOLD_PASSING, BELOW_THRESHOLD],
+                             ["deepkoala_probability", "deepkoala_threshold"]).agg(
+        deepkoala_ko=_sorted_kos(pl.col("original_status") == THRESHOLD_PASSING),
+        deepkoala_candidate_ko=_sorted_kos(),
+        deepkoala_score=_metric("deepkoala_probability"),
+        deepkoala_threshold=_metric("deepkoala_threshold"))
+    eggnog = grouped_hits("eggnog", [THRESHOLD_PASSING, BELOW_THRESHOLD], ["bit_score", "e_value"]).agg(
+        eggnog_candidate_ko=_sorted_kos(),
+        eggnog_bit_score=_metric("bit_score"),
+        eggnog_evalue=_metric("e_value"))
+    return [kofam, deepkoala, eggnog]
+
+
+def _gene_summary(decisions: pl.DataFrame, tool_hits: dict[str, pl.DataFrame]) -> pl.DataFrame:
+    """The gene table: each gene's decision with every tool's KOs and metrics ('-' when a tool has none)."""
+    summary = decisions
+    for tool_summary in _tool_summaries(tool_hits):
+        summary = summary.join(tool_summary, on="gene_id", how="left", maintain_order="left")
+    return summary.select(pl.col(name).fill_null("-") for name in SUMMARY_COLUMNS)
+
+
+def _evidence_text(hits: pl.DataFrame) -> pl.DataFrame:
+    """Format evidence metrics and preserve the TSV spelling of boolean values."""
+    return hits.with_columns(
+        *(_float_text(hits[name]).alias(name) for name, dtype in HIT_SCHEMA.items()
+          if dtype == pl.Float64 and name in EVIDENCE_COLUMNS),
+        eggnog_shared_seed_hit=pl.col("eggnog_shared_seed_hit").cast(pl.String).str.to_titlecase(),
+    )
+
+
+def _dbcan_overview(dbcan_tsv, fasta_ids: Optional[list[str]]) -> pl.DataFrame:
+    """Read the dbCAN overview and check complete coverage when a FASTA was supplied."""
+    overview = read_summary_table(dbcan_tsv)
+    if fasta_ids is not None:
+        inventory = set(fasta_ids)
+        absent = overview.filter(~pl.col("gene_id").is_in(inventory))
+        if absent.height:
+            raise ValueError(f"dbCAN gene ID {absent['gene_id'][0]!r} is absent from the protein FASTA")
+        # A partial overview would make unsearched genes look like genes without hits.
+        if overview.height != len(inventory):
+            raise ValueError(f"dbCAN overview covers {overview.height} of {len(inventory)} "
+                             "protein FASTA genes; rerun dbCAN on this FASTA")
+    return overview
+
+
+def _add_dbcan_summary(summary: pl.DataFrame, overview: pl.DataFrame) -> pl.DataFrame:
+    """Attach dbCAN columns, filling defaults for genes missing from the overview."""
+    by_gene = summary.join(overview, on="gene_id", how="left", maintain_order="left")
+    return by_gene.with_columns(pl.col(name).fill_null("0" if name == "dbcan_tools_count" else "-")
+                                for name in DBCAN_SUMMARY_COLUMNS)
+
+
+def _dbcan_evidence(dbcan_evidence_tsv, overview: pl.DataFrame, summary: pl.DataFrame) -> pl.DataFrame:
+    """dbCAN domain evidence as supplementary evidence rows (text as read).
+
+    Each row carries its gene's consensus level. The evidence must come from the
+    same dbCAN run as the overview: each gene's methods must match.
+    """
+    domains = read_evidence_table(dbcan_evidence_tsv, overview["gene_id"])
+    rows = domains.rename(COMBINED_EVIDENCE_NAMES).with_columns(
+        method=pl.lit("dbcan"), dbcan_method=pl.col("method"), ko=pl.lit("-"),
+        dbcan_feature_type=pl.col("method").replace_strict(DBCAN_FEATURE_TYPES),
+        original_status=pl.lit(THRESHOLD_PASSING), cross_method_status=pl.lit("supplementary"),
+        supporting_methods=pl.lit("-"),
+    ).join(summary.select("gene_id", "consensus_level"), on="gene_id", how="left", maintain_order="left")
+
+    found = rows.group_by("gene_id").agg(found=pl.col("dbcan_method").unique().sort().str.join(";"))
+    compared = overview.join(found, on="gene_id", how="left", maintain_order="left")
+    disagreeing = compared.filter(pl.col("found").fill_null("-") != pl.col("dbcan_methods"))
+    if disagreeing.height:
+        raise ValueError(f"dbCAN evidence and overview disagree on methods for {disagreeing['gene_id'][0]!r}")
+    return rows.select(pl.col(name) if name in rows.columns else pl.lit(None, pl.String).alias(name)
+                       for name in [*EVIDENCE_COLUMNS, *DBCAN_EVIDENCE_COLUMNS])
+
+
+# The pipeline
+
+def _kofam_definitions(hits: pl.DataFrame) -> dict[str, str]:
+    """KO -> the definition KOfam hits carried (the last hit of a KO wins); backs up the ko_list."""
+    kofam = hits.filter((pl.col("method") == "kofam") & (pl.col("definition") != "-"))
+    return dict(zip(kofam["ko"].to_list(), kofam["definition"].to_list()))
+
+
+def _decide_genes(hits, gene_ids, active_tools, eggnog_filter_multi, conflict_strategy, master_definitions):
+    """Return one decision per gene and one cross-method status per input hit."""
+    evidence_definitions = _kofam_definitions(hits)
+    records_by_gene: dict[str, list[dict]] = {}
+    for record in hits.select("hit", "gene_id", "method", "ko", "original_status", "eggnog_sources").iter_rows(
+            named=True):
+        records_by_gene.setdefault(record["gene_id"], []).append(record)
+
+    decisions, statuses = [], []
+    for gene_id in gene_ids:
+        gene = GeneAnnotation(gene_id, records_by_gene.get(gene_id, []), active_tools)
+        decide_gene(gene, eggnog_filter_multi, conflict_strategy)
+        accepted = {gene.accepted_ko} - {"-"}
+        decisions.append((
+            gene_id, gene.accepted_ko, format_kos(gene.alternatives),
+            resolve_definition_for_kos(accepted, master_definitions, evidence_definitions),
+            resolve_definition_for_kos(gene.alternatives, master_definitions, evidence_definitions),
+            gene.consensus_level, gene.evidence, format_kos(gene.eggnog_retained),
+        ))
+        for record in gene.records:
+            statuses.append((record["hit"], cross_method_status(gene, record),
+                             ",".join(sorted(supporting_methods(gene, record))) or "-", gene.consensus_level))
+    decisions = pl.DataFrame(decisions, orient="row", schema=dict.fromkeys([
+        "gene_id", "accepted_ko", "alternative_kos", "definition", "alternative_definition",
+        "consensus_level", "evidence", "eggnog_ko"], pl.String))
+    statuses = pl.DataFrame(statuses, orient="row", schema={
+        "hit": pl.UInt32, "cross_method_status": pl.String, "supporting_methods": pl.String,
+        "consensus_level": pl.String})
+    return decisions, statuses
+
+
+def _check_parameters(*, eggnog_filter_multi, conflict_strategy, eggnog_min_bitscore, eggnog_max_evalue,
+                      heuristic_bitscore_fraction, heuristic_e_value, dbcan_tsv, dbcan_evidence_tsv, inputs):
+    """Reject invalid options and missing input files before reading anything."""
+    if conflict_strategy not in {"multiple", "priority"}:
+        raise ValueError("conflict_strategy must be 'multiple' or 'priority'")
+    if eggnog_filter_multi not in {"disambiguate", "none"}:
+        raise ValueError("eggnog_filter_multi must be 'disambiguate' or 'none'")
+    if dbcan_evidence_tsv is not None and dbcan_tsv is None:
+        raise ValueError("dbCAN evidence requires a dbCAN overview table")
+    numbers = {"eggnog_min_bitscore": eggnog_min_bitscore, "eggnog_max_evalue": eggnog_max_evalue,
+               "heuristic_bitscore_fraction": heuristic_bitscore_fraction, "heuristic_e_value": heuristic_e_value}
+    for name, value in numbers.items():
+        try:
+            finite = math.isfinite(value)
+        except (TypeError, OverflowError) as exc:
+            raise ValueError(f"{name} must be a finite number") from exc
+        if not finite:
+            raise ValueError(f"{name} must be a finite number")
+    if eggnog_min_bitscore < 0:
+        raise ValueError("eggnog_min_bitscore must be nonnegative")
+    if eggnog_max_evalue < 0 or heuristic_e_value < 0:
+        raise ValueError("E-value cutoffs must be nonnegative")
+    if not 0 <= heuristic_bitscore_fraction <= 1:
+        raise ValueError("heuristic_bitscore_fraction must be within [0, 1]")
+    for name, path in inputs.items():
+        if path is not None:
+            resolved = Path(path).expanduser().resolve()
+            if not resolved.is_file():
+                raise FileNotFoundError(
+                    f"Supplied {name} file does not exist or is not a regular file: '{path}' (resolved: '{resolved}')"
+                )
+
+
+def _ko_list(database_dir) -> Optional[Path]:
+    """The KOfam ko_list in a database directory (kofam/ko_list, else ko_list), if any."""
+    if not database_dir:
+        return None
+    directory = Path(database_dir).expanduser().resolve()
+    return next((path for path in (directory / "kofam" / "ko_list", directory / "ko_list") if path.is_file()), None)
+
+
+def _append_new(gene_ids: list[str], candidates) -> None:
+    """Append the candidates not yet in `gene_ids`, in their order."""
+    known = set(gene_ids)
+    gene_ids.extend(gene_id for gene_id in candidates if gene_id not in known)
+
 
 def integrate_annotations(
     protein_fasta: Optional[Union[str, Path]] = None,
@@ -858,141 +927,66 @@ def integrate_annotations(
     heuristic_bitscore_fraction: float = 0.75, heuristic_e_value: float = 1e-5,
     dbcan_tsv: Optional[Union[str, Path]] = None,
     dbcan_evidence_tsv: Optional[Union[str, Path]] = None,
-) -> pd.DataFrame:
-    """Return the gene summary and its audit DataFrame in attrs["evidence"]."""
-    if conflict_strategy not in {"multiple", "priority"}:
-        raise ValueError("conflict_strategy must be 'multiple' or 'priority'")
-    if eggnog_filter_multi not in {"disambiguate", "none"}:
-        raise ValueError("eggnog_filter_multi must be 'disambiguate' or 'none'")
-    if dbcan_evidence_tsv is not None and dbcan_tsv is None:
-        raise ValueError("dbCAN evidence requires a dbCAN overview table")
-    parameters = {
-        "eggnog_min_bitscore": eggnog_min_bitscore, "eggnog_max_evalue": eggnog_max_evalue,
-        "heuristic_bitscore_fraction": heuristic_bitscore_fraction, "heuristic_e_value": heuristic_e_value,
-    }
-    for name, value in parameters.items():
-        try:
-            finite = np.isfinite(value)
-        except TypeError as exc:
-            raise ValueError(f"{name} must be a finite number") from exc
-        if not finite:
-            raise ValueError(f"{name} must be a finite number")
-    if eggnog_min_bitscore < 0:
-        raise ValueError("eggnog_min_bitscore must be nonnegative")
-    if eggnog_max_evalue < 0 or heuristic_e_value < 0:
-        raise ValueError("E-value cutoffs must be nonnegative")
-    if not 0 <= heuristic_bitscore_fraction <= 1:
-        raise ValueError("heuristic_bitscore_fraction must be within [0, 1]")
-    for name, path in [("protein_fasta", protein_fasta), ("kofam_tsv", kofam_tsv),
-                       ("deepkoala_tsv", deepkoala_tsv), ("eggnog_tsv", eggnog_tsv)]:
-        if path is not None:
-            resolved = Path(path).expanduser().resolve()
-            if not resolved.is_file():
-                raise FileNotFoundError(
-                    f"Supplied {name} file does not exist or is not a regular file: '{path}' (resolved: '{resolved}')"
-                )
-    active_tools, records, evidence_defs = [], [], {}
+) -> Integration:
+    """Integrate the tools' tables; write the gene and evidence tables when paths are given.
+
+    Genes are listed in FASTA order. Genes only the tool tables name follow,
+    sorted by ID within each tool (KOfam's, then DeepKOALA's, then eggNOG's),
+    then genes only the dbCAN overview names. The evidence table is sorted by
+    gene, KO and method, and defaults to kolach_evidence.tsv beside `output_tsv`.
+    """
+    _check_parameters(
+        eggnog_filter_multi=eggnog_filter_multi, conflict_strategy=conflict_strategy,
+        eggnog_min_bitscore=eggnog_min_bitscore, eggnog_max_evalue=eggnog_max_evalue,
+        heuristic_bitscore_fraction=heuristic_bitscore_fraction, heuristic_e_value=heuristic_e_value,
+        dbcan_tsv=dbcan_tsv, dbcan_evidence_tsv=dbcan_evidence_tsv,
+        inputs={"protein_fasta": protein_fasta, "kofam_tsv": kofam_tsv, "deepkoala_tsv": deepkoala_tsv,
+                "eggnog_tsv": eggnog_tsv})
+
+    # 1. Read: the hits of every tool given, and the genes.
+    tool_hits = {}
     if kofam_tsv is not None:
-        records.extend(extract_kofam_records(kofam_tsv, heuristic_bitscore_fraction, heuristic_e_value))
-        active_tools.append("kofam")
-        for record in records:
-            if record.get("definition") and record["definition"] != "-":
-                evidence_defs[record["ko"]] = record["definition"]
+        tool_hits["kofam"] = kofam_hits(kofam_tsv, heuristic_bitscore_fraction, heuristic_e_value)
     if deepkoala_tsv is not None:
-        records.extend(extract_deepkoala_records(deepkoala_tsv))
-        active_tools.append("deepkoala")
+        tool_hits["deepkoala"] = deepkoala_hits(deepkoala_tsv)
     if eggnog_tsv is not None:
-        records.extend(extract_eggnog_records(eggnog_tsv, eggnog_min_bitscore, eggnog_max_evalue))
-        active_tools.append("eggnog")
-    gene_ids = read_fasta_ids(protein_fasta) if protein_fasta is not None else []
-    records_by_gene = {gid: [] for gid in gene_ids}
-    for record in records:
-        gid = record["gene_id"]
-        if gid not in records_by_gene:
-            records_by_gene[gid] = []
-            gene_ids.append(gid)
-        records_by_gene[gid].append(record)
-    dbcan_summary = None
-    if dbcan_tsv is not None:
-        from kolach.methods.dbcan import read_summary_table
+        tool_hits["eggnog"] = eggnog_hits(eggnog_tsv, eggnog_min_bitscore, eggnog_max_evalue)
+    active_tools = list(tool_hits)
+    # Keep integral columns exact when the inputs support that type.
+    nonempty = [table for table in tool_hits.values() if table.height]
+    hits = (pl.concat(nonempty, how="vertical_relaxed") if nonempty else _empty_hits()).with_row_index("hit")
 
-        # The overview is read with Kolach's (polars) table reader; integration works in pandas.
-        dbcan_summary = pd.DataFrame(read_summary_table(dbcan_tsv).to_dict(as_series=False), dtype=object)
-        dbcan_genes = list(dbcan_summary["gene_id"])
-        if protein_fasta is not None:
-            inventory = set(read_fasta_ids(protein_fasta))
-            absent = [gid for gid in dbcan_genes if gid not in inventory]
-            if absent:
-                raise ValueError(f"dbCAN gene ID {absent[0]!r} is absent from the protein FASTA")
-            # A partial overview would make unsearched genes look like genes without hits.
-            if len(dbcan_summary) != len(inventory):
-                raise ValueError(f"dbCAN overview covers {len(dbcan_summary)} of {len(inventory)} "
-                                 "protein FASTA genes; rerun dbCAN on this FASTA")
-        for gid in dbcan_genes:
-            if gid not in records_by_gene:
-                records_by_gene[gid] = []
-                gene_ids.append(gid)
-    ko_list = None
-    if database_dir:
-        directory = Path(database_dir).expanduser().resolve()
-        for candidate in [directory / "kofam" / "ko_list", directory / "ko_list"]:
-            if candidate.is_file():
-                ko_list = candidate
-                break
-    master_defs = load_ko_definitions(ko_list)
-    summaries, audit = [], []
-    for gid in gene_ids:
-        gene = GeneAnnotation(gid, records_by_gene[gid], active_tools)
-        _categorize_gene(gene)
-        _disambiguate_gene(gene, eggnog_filter_multi)
-        _resolve_gene(gene, conflict_strategy)
-        summaries.append(_build_summary(gene, master_defs, evidence_defs))
-        audit.extend(_build_audit(gene))
-    evidence_df = pd.DataFrame(audit, columns=EVIDENCE_COLUMNS)
-    if audit:
-        evidence_df = evidence_df.sort_values(["gene_id", "ko", "method"]).reset_index(drop=True)
-    columns = [
-        "gene_id", "accepted_ko", "alternative_kos", "definition", "alternative_definition",
-        "consensus_level", "evidence", "kofam_ko", "kofam_score_type",
-        "kofam_bit_score", "kofam_evalue", "kofam_assignment", "kofam_threshold",
-        "deepkoala_ko", "deepkoala_candidate_ko", "deepkoala_score", "deepkoala_threshold",
-        "eggnog_ko", "eggnog_candidate_ko", "eggnog_bit_score", "eggnog_evalue",
-    ]
-    result = pd.DataFrame(summaries, columns=columns)
-    if dbcan_summary is not None:
-        from kolach.methods.dbcan import SUMMARY_COLUMNS
+    fasta_ids = read_fasta_ids(protein_fasta) if protein_fasta is not None else None
+    gene_ids = list(fasta_ids or [])
+    _append_new(gene_ids, hits["gene_id"].unique(maintain_order=True).to_list())
+    dbcan = _dbcan_overview(dbcan_tsv, fasta_ids) if dbcan_tsv is not None else None
+    if dbcan is not None:
+        _append_new(gene_ids, dbcan["gene_id"].to_list())
 
-        # Genes without a dbCAN row (only possible without a FASTA inventory) have no hits.
-        by_gene = dbcan_summary.set_index("gene_id").reindex(gene_ids)
-        for column in SUMMARY_COLUMNS:
-            default = "0" if column == "dbcan_tools_count" else "-"
-            result[column] = by_gene[column].fillna(default).to_numpy(dtype=object)
+    # 2. Decide, gene by gene.
+    decisions, statuses = _decide_genes(hits, gene_ids, active_tools, eggnog_filter_multi, conflict_strategy,
+                                        load_ko_definitions(_ko_list(database_dir)))
+
+    # 3. Summarise: the gene table, and every hit with its cross-method status.
+    summary = _gene_summary(decisions, tool_hits)
+    evidence = _evidence_text(hits).join(statuses, on="hit", how="left").select(EVIDENCE_COLUMNS)
+    if dbcan is not None:
+        summary = _add_dbcan_summary(summary, dbcan)
     if dbcan_evidence_tsv is not None:
-        from kolach.methods.dbcan import COMBINED_EVIDENCE_NAMES, read_evidence
+        evidence = pl.concat([evidence, _dbcan_evidence(dbcan_evidence_tsv, dbcan, summary)], how="diagonal")
+    evidence = evidence.sort("gene_id", "ko", "method", maintain_order=True).with_columns(pl.all().fill_null("-"))
 
-        dbcan_audit = []
-        levels = dict(zip(result.gene_id, result.consensus_level))
-        feature_types = {"hmm": "cazy_family", "dbCANsub": "cazy_subfamily", "diamond": "cazy_alignment"}
-        for record in read_evidence(dbcan_evidence_tsv, dbcan_genes):
-            row = {COMBINED_EVIDENCE_NAMES.get(column, column): value for column, value in record.items()}
-            row.update(
-                method="dbcan", dbcan_method=record["method"], ko="-",
-                dbcan_feature_type=feature_types[record["method"]], original_status=THRESHOLD_PASSING,
-                cross_method_status="supplementary", consensus_level=levels[record["gene_id"]],
-                supporting_methods="-",
-            )
-            dbcan_audit.append(row)
-        # Summary and evidence must come from the same dbCAN run.
-        overview_methods = dict(zip(dbcan_genes, dbcan_summary["dbcan_methods"]))
-        found = {gid: set() for gid in overview_methods}
-        for row in dbcan_audit:
-            found[row["gene_id"]].add(row["dbcan_method"])
-        for gid, methods in found.items():
-            if (";".join(sorted(methods)) or "-") != overview_methods[gid]:
-                raise ValueError(f"dbCAN evidence and overview disagree on methods for {gid!r}")
-        extra_columns = ["dbcan_feature_type", *COMBINED_EVIDENCE_NAMES.values(), "dbcan_method"]
-        evidence_df = pd.DataFrame([*audit, *dbcan_audit], columns=[*EVIDENCE_COLUMNS, *extra_columns])
-        evidence_df = evidence_df.sort_values(["gene_id", "ko", "method"], kind="stable").reset_index(drop=True)
-    result.attrs["evidence"] = evidence_df
-    export_tables(result, evidence_df, output_tsv, evidence_tsv)
-    return result
+    # 4. Write.
+    write_tables(summary, evidence, output_tsv, evidence_tsv)
+    return Integration(summary, evidence)
+
+
+def write_tables(summary: pl.DataFrame, evidence: pl.DataFrame, output_tsv=None, evidence_tsv=None) -> None:
+    """Write the gene table and the evidence table (by default kolach_evidence.tsv beside it)."""
+    if output_tsv and evidence_tsv is None:
+        evidence_tsv = Path(output_tsv).expanduser().resolve().parent / "kolach_evidence.tsv"
+    for frame, destination in [(summary, output_tsv), (evidence, evidence_tsv)]:
+        if destination:
+            path = Path(destination).expanduser().resolve()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_text_table(frame, path)

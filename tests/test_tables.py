@@ -10,7 +10,6 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import pandas as pd
 import polars as pl
 
 from kolach import compare, tables

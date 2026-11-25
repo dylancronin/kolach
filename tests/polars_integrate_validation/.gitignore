@@ -1,0 +1,4 @@
+reference/
+work/
+__pycache__/
+slurm-*.out

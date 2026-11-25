@@ -20,7 +20,7 @@ import sys
 import types
 from unittest import mock
 
-from common import KEGG_DB, ROOT, SYNCOMM, SYNCOMM_OUT, normalise, ordered
+from common import KEGG_DB, ROOT, SYNCOMM, SYNCOMM_OUT, normalise, ordered, verify_source
 from fixtures import prepare
 
 SCENARIOS = {}
@@ -691,6 +691,7 @@ def _deepkoala_convert(deepkoala, csv_text, output, db_dir):
 
 
 def main():
+    verify_source()
     name, out = sys.argv[1], Path(sys.argv[2])
     if out.exists():
         shutil.rmtree(out)
