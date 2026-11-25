@@ -728,17 +728,16 @@ def genome_name(protein_fasta) -> str:
 
 def check_gene_genome_map(path, gene_ids) -> None:
     """Fail before any search if the map does not cover every FASTA gene."""
-    from kolach.metabolism.evaluate import read_tsv
+    from kolach.tables import raise_first_problem, read_table
 
-    columns, rows = read_tsv(path)
-    if not {"gene_id", "genome"} <= set(columns):
+    table = read_table(path)
+    if not {"gene_id", "genome"} <= set(table.columns):
         raise ValueError(f"{path} needs gene_id and genome columns")
-    mapped = set()
-    for row in rows:
-        # Same per-row rules as specialisation, so a bad map fails up front.
-        if not row["gene_id"] or not row["genome"] or row["gene_id"] in mapped:
-            raise ValueError(f"Empty or duplicate gene ID in {path}: {row['gene_id']!r}")
-        mapped.add(row["gene_id"])
+    genes = table["gene_id"]
+    # Same per-row rules as specialisation, so a bad map fails up front.
+    raise_first_problem([(genes.eq("") | table["genome"].eq("") | genes.duplicated(),
+                          lambda row: f"Empty or duplicate gene ID in {path}: {genes[row]!r}")])
+    mapped = set(genes)
     missing = [gene for gene in gene_ids if gene not in mapped]
     if missing:
         raise ValueError(f"{len(missing)} FASTA gene(s) have no genome in {path}, e.g. {missing[:3]}")
