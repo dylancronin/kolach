@@ -26,6 +26,8 @@ import subprocess
 import tarfile
 import tempfile
 
+import polars as pl
+
 from kolach.download import download_atomic
 from kolach.tables import check_shape, parse_table, read_table, scan_table, unique_values, write_records
 
@@ -80,7 +82,7 @@ def load_placements(path=PLACEMENTS_FILE) -> dict:
     rows = read_table(path, encoding="utf-8")
     table = {}
     # Rows are checked in order; each needs exactly one of a marker or an unresolved reason.
-    for row in rows.to_dict("records"):
+    for row in rows.to_dicts():
         key = (row["package"], row["placement"])
         marker, reason = row["marker"], row["unresolved_reason"]
         if key in table or row["package"] not in PACKAGES or bool(marker) == bool(reason):
@@ -219,12 +221,11 @@ def gate_genes(annotation_table) -> dict:
     gated = {}
     for package, ko in PACKAGES.items():
         # The accepted call takes precedence; an alternative KO gates only when it is not accepted.
-        by_accepted = annotations["accepted_ko"].isin([value for value, kos in accepted.items() if ko in kos])
-        by_alternative = ~by_accepted & annotations["alternative_kos"].isin(
-            [value for value, kos in alternatives.items() if ko in kos])
-        gate = annotations.loc[by_accepted | by_alternative, "gene_id"]
-        sources = by_accepted[gate.index].map({True: "accepted", False: "alternative"})
-        gated[package] = list(zip(gate, sources))
+        by_accepted = pl.col("accepted_ko").is_in([value for value, kos in accepted.items() if ko in kos])
+        by_alternative = pl.col("alternative_kos").is_in([value for value, kos in alternatives.items() if ko in kos])
+        gate = annotations.filter(by_accepted | by_alternative).select(
+            "gene_id", source=pl.when(by_accepted).then(pl.lit("accepted")).otherwise(pl.lit("alternative")))
+        gated[package] = list(gate.iter_rows())
     return gated
 
 

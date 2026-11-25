@@ -38,6 +38,7 @@ dependencies:
   - snakemake-interface-common<1.23.1
   - pytorch
   - pandas
+  - polars>=1.30,<2
   - scipy
   - tqdm
   - pip:

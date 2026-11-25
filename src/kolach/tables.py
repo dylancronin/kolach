@@ -1,26 +1,31 @@
-"""Reading and writing ordinary delimited tables with pandas.
+"""Reading and writing ordinary delimited tables with polars.
 
 Kolach's TSV readers have always kept every cell as literal text (`001`, `NA`,
 `None` and empty strings survive) and rejected tables whose structure is
 ambiguous: missing or duplicate column names, and records with too few or too
-many fields. pandas alone would rename duplicate columns, pad short rows and
-drop whitespace-only lines, so a table is read in two passes:
+many fields. polars alone would rename duplicate columns, pad short rows and
+keep blank lines, so a table is read in two passes:
 
 1. `scan_table` streams the file through `csv.reader` once, keeping only the
    header and counts. It sees logical records, so quoted delimiters and quoted
    newlines are handled, and it checks the width of every record even when the
    caller later selects only a few columns.
-2. `parse_table` parses the selected columns with pandas' C parser, keeping
-   every value a string.
+2. `parse_table` parses the selected columns with polars' reader, keeping every
+   value a string (`pl.String`, never null).
 
-pandas' tokeniser differs from the csv module on a few inputs no Kolach tool
-writes: NUL bytes, bare-CR line endings, whitespace-only lines in one-column
-tables and unterminated quotes. Files with NUL bytes or bare CRs, and any file
-for which pandas finds a different number of records, are read from the csv
-module's records instead.
+With quoting off, polars splits lines exactly as the csv module does unless a
+field starts with a quote, or the file has blank lines, NUL bytes or bare-CR
+line endings; Kolach's own tables have none of these. Such a file is read from
+the csv module's records instead, so the values are always the csv module's.
+(polars' quote-aware mode is not used: on well-formed quoted fields it differs
+from the csv module, for example after a closing quote.)
 
-Result records produced by domain logic are written with `csv.DictWriter`
-(`write_records`), exactly as before; DataFrames with `write_table`.
+Rows are identified by position (polars has no index): `raise_first_problem`
+passes the failing row's position to its message builder. Row order is part
+of every output contract, hence `maintain_order=True` on unique, group_by and
+sort throughout. The helpers `strip`, `lookup`, `repeated_rows` and
+`require_columns` keep the csv-module code's semantics (Python whitespace,
+missing keys, first-seen duplicates, KeyError) where polars' own differ.
 """
 
 from collections import Counter
@@ -30,7 +35,7 @@ from pathlib import Path
 import re
 from typing import Callable, Iterable, Optional
 
-import pandas as pd
+import polars as pl
 
 
 @dataclass(frozen=True)
@@ -39,14 +44,15 @@ class TableShape:
 
     `header` is the first line's fields: None for an empty file and [] when the
     first line is blank. `records` counts data records (blank lines are not
-    records, as in `csv.DictReader`), and
-    `bad_width` is the number of records whose field count differs from the
-    header's.
+    records, as in `csv.DictReader`), `bad_width` is the number of records whose
+    field count differs from the header's, and `blank_lines` the number of blank
+    lines after the header.
     """
 
     header: Optional[list[str]]
     records: int
     bad_width: int
+    blank_lines: int = 0
 
     @property
     def duplicate_columns(self) -> bool:
@@ -55,7 +61,7 @@ class TableShape:
 
 def scan_table(path, *, sep: str = "\t", encoding: str = "utf-8-sig") -> TableShape:
     """Stream the table once with `csv.reader`, without retaining its rows."""
-    header, records, bad_width = None, 0, 0
+    header, records, bad_width, blank_lines = None, 0, 0, 0
     with open(path, encoding=encoding, newline="") as handle:
         reader = csv.reader(handle, delimiter=sep)
         # As in csv.DictReader, the first line is the header even when blank
@@ -64,72 +70,82 @@ def scan_table(path, *, sep: str = "\t", encoding: str = "utf-8-sig") -> TableSh
         # Counting field counts in C keeps this pass cheap; width 0 is a blank line.
         widths = Counter(map(len, reader))
     if header is not None:
-        widths.pop(0, None)
+        blank_lines = widths.pop(0, 0)
         records = sum(widths.values())
         bad_width = records - widths.get(len(header), 0)
-    return TableShape(header, records, bad_width)
+    return TableShape(header, records, bad_width, blank_lines)
 
 
 def parse_table(path, shape: TableShape, *, columns: Optional[Iterable[str]] = None, sep: str = "\t",
-                encoding: str = "utf-8-sig") -> pd.DataFrame:
+                encoding: str = "utf-8-sig") -> pl.DataFrame:
     """Parse a table that `scan_table` found well formed; every value stays a string.
 
     `columns` selects columns by their raw header names (default: all, in file
-    order). Columns are selected by position, because pandas would rename an
-    empty header name.
+    order). Columns are selected by position and named from the scanned header,
+    because polars would rename a duplicate header name.
     """
     if shape.header is None:
         raise ValueError(f"No header in {path}")
     selected = list(shape.header if columns is None else columns)
+    if len(set(selected)) != len(selected):
+        raise ValueError(f"Columns selected more than once from {path}: {selected}")
     positions = [shape.header.index(column) for column in selected]
-    frame = None
-    if not _csv_records_needed(path):
-        try:
-            frame = pd.read_csv(path, sep=sep, header=0, usecols=positions, dtype=str, na_filter=False,
-                                encoding=encoding, engine="c")
-        except pd.errors.ParserError:
-            pass
-    if frame is not None and len(frame) == shape.records:
-        # usecols returns columns in file order; restore the requested order.
-        frame.columns = [shape.header[position] for position in sorted(positions)]
-        return frame[selected] if selected != list(frame.columns) else frame
-    return _parse_with_csv(path, shape, positions, selected, sep, encoding)
+    if not shape.records:
+        return pl.DataFrame({name: pl.Series([], dtype=pl.String) for name in selected})
+    if shape.blank_lines or _csv_records_needed(path, sep):
+        return _parse_with_csv(path, positions, selected, sep, encoding)
+    frame = pl.read_csv(path, separator=sep, has_header=True, columns=sorted(positions), infer_schema=False,
+                        quote_char=None, missing_utf8_is_empty_string=True, encoding="utf8")
+    if frame.height != shape.records:  # not expected; the csv module's records are the reference
+        return _parse_with_csv(path, positions, selected, sep, encoding)
+    # polars returns the selected columns in file order.
+    # Built from a dict: polars would rename an empty name given as a Series name.
+    by_position = dict(zip(sorted(positions), frame.get_columns()))
+    return pl.DataFrame({name: by_position[position] for name, position in zip(selected, positions)})
 
 
-_BARE_CR = re.compile(rb"\r(?!\n)")
+def _csv_records_needed(path, sep: str = "\t") -> bool:
+    """Whether a field starts with a quote, or the file has a NUL byte or a bare-CR line ending.
 
-
-def _csv_records_needed(path) -> bool:
-    """Whether the file has NUL bytes or a bare-CR line ending.
-
-    pandas ends a field at NUL, and treats a blank line between bare CRs
-    differently from the csv module, while producing the same number of rows.
+    The csv module gives a quote its meaning only at the start of a field (a
+    quote inside a field is literal, as in polars with quoting off). polars
+    ends a field at NUL and does not treat a bare CR as a line ending. Blank
+    lines, the other reason to read csv records, are counted by `scan_table`.
     """
+    # A quote after a delimiter or a line start, the latter optionally after a BOM.
+    field_quote = re.compile(rb"[" + re.escape(sep.encode()) + rb'\n](?:\xef\xbb\xbf)?"')
     with open(path, "rb") as handle:
-        previous = b""
-        while chunk := handle.read(1 << 20):
-            if b"\x00" in chunk:
-                return True
-            # Keep the last byte of the previous chunk, so a CR at a chunk boundary sees what follows it.
+        # The file starts like a line. Later windows start with the previous chunk's
+        # last bytes, so a quote or CR at a chunk boundary sees its neighbours.
+        previous = b"\n"
+        while chunk := handle.read(1 << 22):
             window = previous + chunk
-            if b"\r" in window and _BARE_CR.search(window[:-1] if window.endswith(b"\r") else window):
+            # Cheap byte searches first; the regular expression runs only where a quote occurs.
+            if b"\x00" in chunk or (b'"' in window and field_quote.search(window)):
                 return True
-            previous = window[-1:]
-    return previous == b"\r"
+            # Every CR must start a CRLF; a CR ending this window is checked with the next one.
+            complete = window[:-1] if window.endswith(b"\r") else window
+            if complete.count(b"\r") != complete.count(b"\r\n"):
+                return True
+            previous = window[-4:]
+    return previous.endswith(b"\r")
 
 
-def _parse_with_csv(path, shape, positions, selected, sep, encoding) -> pd.DataFrame:
-    """The csv module's records, for the rare inputs pandas tokenises differently."""
+def _parse_with_csv(path, positions, selected, sep, encoding) -> pl.DataFrame:
+    """The selected columns of the csv module's records, for the inputs polars tokenises differently."""
+    values = [[] for _ in positions]
     with open(path, encoding=encoding, newline="") as handle:
         reader = csv.reader(handle, delimiter=sep)
         next(reader)  # the header
-        records = [record for record in reader if record]
-    data = {name: [record[position] for record in records] for name, position in zip(selected, positions)}
-    return pd.DataFrame(data, columns=selected, dtype=object)
+        for record in reader:
+            if record:  # not a blank line
+                for column, position in zip(values, positions):
+                    column.append(record[position])
+    return pl.DataFrame({name: pl.Series(column, dtype=pl.String) for name, column in zip(selected, values)})
 
 
 def read_table(path, *, required: Iterable[str] = (), columns: Optional[Iterable[str]] = None,
-               sep: str = "\t", encoding: str = "utf-8-sig") -> pd.DataFrame:
+               sep: str = "\t", encoding: str = "utf-8-sig") -> pl.DataFrame:
     """Read a complete, literal-text table, rejecting ambiguous structure.
 
     Raises ValueError, with the messages of Kolach's original TSV reader, for
@@ -153,44 +169,51 @@ def check_shape(shape: TableShape, path, *, sep: str = "\t") -> None:
         raise ValueError(f"A row has the wrong number of {kind} fields in {path}")
 
 
-def write_table(frame: pd.DataFrame, destination, *, columns: Optional[list[str]] = None, sep: str = "\t",
-                lineterminator: str = "\n", na_rep: str = "", float_format=None) -> None:
-    """Write `frame` (no index) to a path or an open text handle.
+def write_table(frame: pl.DataFrame, destination, *, columns: Optional[list[str]] = None, sep: str = "\t",
+                lineterminator: str = "\n", na_rep: str = "", float_format: Callable = repr) -> None:
+    """Write `frame` to a path or an open text handle through `csv.writer`.
 
-    Values are quoted as the csv module quotes them (pandas writes through it).
-    Float columns use `float_format` (called with each numpy float) when given,
-    otherwise numpy's formatting; missing values are written as `na_rep`. Pass
-    `float_format=str` to reproduce `Series.astype(str)` exactly: numpy's array
-    formatting differs for subnormal values once a library has enabled
-    flush-to-zero in the process (pyhmmer does).
+    The csv module does the quoting, as for every historical Kolach table.
+    Floats are written with `float_format` (called with each Python float), and
+    nulls as `na_rep`; other values with `str`. NaN is a float, not a null, so
+    it is written by `float_format` ('nan' with repr), as the original writers
+    did.
     """
-    options = dict(sep=sep, index=False, columns=columns, lineterminator=lineterminator,
-                   na_rep=na_rep, float_format=float_format)
     if isinstance(destination, (str, Path)):
         with open(destination, "w", encoding="utf-8", newline="") as handle:
-            frame.to_csv(handle, **options)
-    else:
-        frame.to_csv(destination, **options)
+            write_table(frame, handle, columns=columns, sep=sep, lineterminator=lineterminator,
+                        na_rep=na_rep, float_format=float_format)
+        return
+    columns = list(frame.columns if columns is None else columns)
+    texts = [_column_text(frame[column], na_rep, float_format) for column in columns]
+    writer = csv.writer(destination, delimiter=sep, lineterminator=lineterminator)
+    writer.writerow(columns)
+    writer.writerows(zip(*texts))
 
 
-def raise_first_problem(checks: list[tuple[pd.Series, Callable[[object], str]]]) -> None:
+def _column_text(values: pl.Series, na_rep: str, float_format: Callable) -> list:
+    formatter = float_format if values.dtype.is_float() else str
+    return [na_rep if value is None else formatter(value) for value in values.to_list()]
+
+
+def raise_first_problem(checks: list[tuple[pl.Series, Callable[[int], str]]]) -> None:
     """Raise ValueError for the first row that fails any check.
 
     `checks` are (failing-rows mask, message builder) pairs in the order a
     row-by-row loop would apply them, so the error is the one that loop would
     have raised: the earliest failing row, and for it the first failing check.
-    The message builder receives that row's index label.
+    The message builder receives that row's position.
     """
     first = None
     for mask, message in checks:
-        failing = mask.to_numpy().nonzero()[0]
+        failing = mask.arg_true()
         if len(failing) and (first is None or failing[0] < first[0]):
-            first = (failing[0], mask.index[failing[0]], message)
+            first = (failing[0], message)
     if first is not None:
-        raise ValueError(first[2](first[1]))
+        raise ValueError(first[1](first[0]))
 
 
-def parse_distinct(values: pd.Series, parse: Callable) -> tuple[dict, dict]:
+def parse_distinct(values: pl.Series, parse: Callable) -> tuple[dict, dict]:
     """Parse each distinct value once: ({value: result} for successes, {value: error} for failures).
 
     Callers report the first failing row with `raise_first_problem`, using the
@@ -202,14 +225,14 @@ def parse_distinct(values: pd.Series, parse: Callable) -> tuple[dict, dict]:
     return results, errors
 
 
-def unique_values(values: pd.Series, parse: Callable) -> dict:
+def unique_values(values: pl.Series, parse: Callable) -> dict:
     """{value: parse(value)} for each distinct value, in order of first appearance.
 
     Domain parsers then run once per distinct value. A parser error is stored
     in place of the result so that callers can report the first failing row.
     """
     parsed = {}
-    for value in pd.unique(values):
+    for value in values.unique(maintain_order=True).to_list():
         try:
             parsed[value] = parse(value)
         except ValueError as error:
@@ -217,12 +240,44 @@ def unique_values(values: pd.Series, parse: Callable) -> dict:
     return parsed
 
 
+def strip(values: pl.Series) -> pl.Series:
+    """Python's `str.strip` of each value (polars' own strip uses a different whitespace set)."""
+    return lookup(values, {value: value.strip() for value in values.unique().to_list() if value is not None})
+
+
+def repeated_rows(*columns: pl.Series) -> pl.Series:
+    """True for each row whose combination of values appeared in an earlier row."""
+    return ~pl.DataFrame({str(index): column for index, column in enumerate(columns)}).select(
+        pl.struct(pl.all()).is_first_distinct()).to_series()
+
+
+def require_columns(frame: pl.DataFrame, columns) -> None:
+    """Raise KeyError for the first absent column, as the original row-by-row readers did on its first use.
+
+    The bare KeyError is kept for compatibility: `kolach specialise` reports
+    KeyError as a clean error, and tests compare the exception type.
+    """
+    for column in columns:
+        if column not in frame.columns:
+            raise KeyError(column)
+
+
+def lookup(values: pl.Series, mapping: dict, *, dtype=None) -> pl.Series:
+    """Each value looked up in `mapping` (a Python dict); a value it lacks becomes null.
+
+    (Unlike polars' `Series.replace`, which keeps unmapped values.)
+    """
+    if not mapping:
+        return pl.Series(values.name, [None] * len(values), dtype=dtype or values.dtype)
+    return values.replace_strict(mapping, default=None, return_dtype=dtype)
+
+
 def write_records(rows: list[dict], destination, columns: list[str], *, lineterminator: str = "\n",
                   sep: str = "\t") -> None:
     """Write result records from domain logic (dictionaries) to a path or open text handle.
 
     These are per-genome or per-hit results built in Python, not tables read
-    with pandas, so they are written with csv.DictWriter as before: each value
+    with polars, so they are written with csv.DictWriter as before: each value
     keeps its own text (an int stays an int beside floats, NaN is 'nan', None
     is empty) and a key outside `columns` is an error.
     """

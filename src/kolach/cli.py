@@ -735,7 +735,7 @@ def check_gene_genome_map(path, gene_ids) -> None:
         raise ValueError(f"{path} needs gene_id and genome columns")
     genes = table["gene_id"]
     # Same per-row rules as specialisation, so a bad map fails up front.
-    raise_first_problem([(genes.eq("") | table["genome"].eq("") | genes.duplicated(),
+    raise_first_problem([((genes == "") | (table["genome"] == "") | ~genes.is_first_distinct(),
                           lambda row: f"Empty or duplicate gene ID in {path}: {genes[row]!r}")])
     mapped = set(genes)
     missing = [gene for gene in gene_ids if gene not in mapped]
