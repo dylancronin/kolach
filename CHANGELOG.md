@@ -67,6 +67,12 @@
 
 ### Corrected
 
+- Integration checks that summary and evidence destinations refer to different
+  files before writing. This also protects an existing output reached through
+  a symlink or hard link.
+- Mixed-tool evidence retains all digits of integer scores above `2**53`.
+  For example, an eggNOG score of `9007199254740993` is written as
+  `9007199254740993.0` in both summary and evidence when DeepKOALA is present.
 - Integration parses E-values with correct floating-point rounding. For
   example, an eggNOG hit with E-value `1e-23` now passes an inclusive
   `1e-23` cutoff when its bit score qualifies. The old parser rounded that

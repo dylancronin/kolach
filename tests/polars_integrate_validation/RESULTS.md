@@ -123,6 +123,38 @@ All three scaled output comparisons had zero unexpected differences.
 The raw five-sample series from the final measurements are in
 `work/benchmark-final.json` on the validation host.
 
+## Follow-up on decision-stage memory
+
+On the 10× SynComm input, the process high-water mark of the published
+Polars revision (`7a54ac1`) rose from 913 MiB at entry to `_decide_genes`
+to 1,848 MiB on return. This was also the peak for the full run (OSC job
+`57899944`). That revision held a Python dictionary for every hit.
+
+The revised code joins hits to the FASTA/tool gene inventory in output
+order, consumes one gene’s hits at a time, and converts decision and status
+rows to Polars in batches of 8,192 genes. It formats each tool’s evidence
+metrics before concatenating them so integer scores retain their digits.
+
+| Median of three runs | Published Polars | With batched decisions |
+| --- | ---: | ---: |
+| Consensus stage | 11.91 s | 9.34 s |
+| Process peak through consensus | 1,833 MiB | 1,188 MiB |
+| Integration including both TSV writes | 24.16 s | 20.34 s |
+| Whole-process peak | 1,833 MiB | 1,776 MiB |
+
+Job `57900099` measured both implementations on node `p0116` with four
+CPUs, alternating which ran first in each pair. Each sample used the
+existing warmed `benchmark.worker(10, ...)` fixture in a fresh process. A
+wrapper read `/proc/self/status` immediately before and after the consensus
+stage and timed that call. The revised process reached its overall peak
+later, while building the output tables. End-to-end time decreased 15.8%
+and peak memory decreased 3.1% in this comparison. Both TSVs matched
+`7a54ac1` byte for byte for 293,270 genes and 705,480 hits. The mixed-tool
+integer correction has its own synthetic regression test. All 120 parity
+cases passed with the same classifications as the original rewrite. The
+full suite passed all 261 tests with a writable Snakemake cache (job
+`57900172`).
+
 ## Reproduction at OSC
 
 The real-data cases require the saved SynComm `proteins.faa` and tool
