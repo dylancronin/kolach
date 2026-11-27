@@ -4,6 +4,16 @@
 
 ### Changed
 
+- Pathway coverage corrects three AnnoGuild behaviours. Wholly absent
+  reactions now count in the KO-coverage denominator (their smallest
+  alternative); a reaction with evidence is still scored only on its
+  alternatives that have evidence. An AND containing an OR group with no evidence keeps that group as a missing slot
+  instead of zeroing the route's KO coverage. A pathway is called only when one
+  route meets both thresholds, and the reported coverages and route describe
+  that route (the passing route with the highest KO, then reaction, coverage;
+  if none passes, the same ranking over all routes). 12 of the
+  1,485 captured AnnoGuild calls change, all from True to False; the old
+  scorer is kept as a frozen test oracle.
 - KO integration now builds its hit, summary and evidence tables in Polars.
   Python callers receive an `Integration` named tuple. Use `result.summary`
   and `result.evidence` for the two Polars DataFrames. Each cell contains
@@ -117,10 +127,10 @@
 
 ### Compatibility and limits
 
-- Preserved 0.7/0.6 thresholds, partial reaction presence, conditional KO coverage,
-  repeated KO occurrences, independent route maxima, original priorities,
-  empty cells and None detected.
-- All 1,485 captured default pathway comparisons agree. Example products and
+- Preserved 0.7/0.6 thresholds, partial reaction presence, repeated KO
+  occurrences, original priorities, empty cells and None detected.
+- All 1,485 captured default pathway comparisons agree with the frozen
+  AnnoGuild scorer; kolach's corrected coverage changes 12 of them (above). Example products and
   corrected-classifier tables agree byte-for-byte. Comammox signature diagnostics
   intentionally differ where the old graph merged nodes.
 - Missing CAZy/refinement assessments are reported separately; KO-only outputs
