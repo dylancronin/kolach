@@ -81,7 +81,8 @@ class TestWorkflowDryRun(unittest.TestCase):
     def test_download_kofam_eggnog_and_kegg(self):
         empty = self.dir / "empty_db"
         out = self.dry_run("download.smk", {"database_dir": str(empty), "databases": ["kofam", "eggnog"]})
-        for rule in ("download_kofam", "download_eggnog", "download_kegg_hierarchy"):
+        for rule in ("download_kofam", "download_eggnog", "download_kegg_hierarchy",
+                     "download_kegg_modules", "kegg_modules.json"):
             self.assertIn(rule, out)
 
     def test_download_dbcan_and_kegg(self):
@@ -91,6 +92,30 @@ class TestWorkflowDryRun(unittest.TestCase):
         for target in ("download_dbcan", "download_kegg_hierarchy", "manifest.json",
                        "CAZy.dmnd", "dbCAN.hmm", "dbCAN-sub.hmm", "fam-substrate-mapping.tsv"):
             self.assertIn(target, out)
+
+    def test_failed_kegg_module_refresh_keeps_existing_cache(self):
+        from tests.test_kegg_modules import module_record, write_fixture_cache
+
+        cache = write_fixture_cache(self.db, {"M00001": module_record("K00001")})
+        original = cache.read_bytes()
+        config = self.dir / "config.json"
+        config.write_text(json.dumps({"database_dir": str(self.db), "databases": ["kofam"]}))
+        (self.dir / "sitecustomize.py").write_text(
+            "from kolach.metabolism import modules\n"
+            "def fail(endpoint):\n"
+            "    raise OSError('offline test: KEGG unavailable')\n"
+            "modules._fetch = fail\n"
+        )
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(self.dir), str(SRC)]),
+               "XDG_CACHE_HOME": str(self.dir / "cache")}
+        result = subprocess.run(
+            ["snakemake", "-s", str(WORKFLOWS / "download.smk"), "--cores", "1",
+             "--configfile", str(config), "--directory", str(self.dir), "--force", str(cache)],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("offline test: KEGG unavailable", result.stdout + result.stderr)
+        self.assertEqual(cache.read_bytes(), original)
 
 
     def test_download_deepkoala_uses_release_resolved_by_cli(self):
@@ -142,7 +167,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                 if line.startswith("localrules:"):
                     local.update(name.strip() for name in line.split(":", 1)[1].split(","))
         self.assertEqual(local, {"all", "integrate_annotations", "annotate_pathways", "specialise_genomes",
-                                 "download_kegg_hierarchy"})
+                                 "download_kegg_hierarchy", "download_kegg_modules"})
 
     def test_specialisations_require_dbcan(self):
         config_path = self.dir / "config.json"

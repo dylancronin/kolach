@@ -2,7 +2,7 @@
 
 A Python port of anvi'o's `anvi-compute-functional-enrichment-across-genomes`
 (Shaiber, Willis et al. 2020, https://doi.org/10.1186/s13059-020-02195-w). For
-each feature (KO, KEGG pathway, CAZy family or specialisation pathway), the
+each feature (KO, KEGG pathway or module, CAZy family, or specialisation pathway), the
 number of genomes in each group that carry it is tested with the Rao score test
 of a binomial GLM, `cbind(x, N - x) ~ group`, against the intercept-only model.
 With one categorical predictor this score statistic is Pearson's chi-square on
@@ -26,13 +26,14 @@ from scipy.optimize import brentq
 from scipy.stats import chi2
 
 from kolach import package_version
+from kolach.metabolism.modules import MODULE_ID
 from kolach.metabolism.specialise import parse_bool, parse_kos
 from kolach.tables import (
     check_shape, lookup, parse_distinct, parse_table, raise_first_problem, read_table, repeated_rows, scan_table, strip,
     write_table,
 )
 
-FEATURE_TYPES = ("ko", "pathway", "cazy", "specialisation")
+FEATURE_TYPES = ("ko", "pathway", "cazy", "specialisation", "module")
 UNGROUPED = "UNGROUPED"
 CITATION = ("Shaiber, Willis et al. (2020) Functional and genetic markers of niche partitioning among "
             "enigmatic members of the human oral microbiome. Genome Biology 21:292. "
@@ -273,7 +274,8 @@ def _first_usable_description(assignments: pl.DataFrame, keys) -> pl.DataFrame:
 
 
 def read_genome_features(annotation_table, features=("ko",), *, gene_genome_map=None, genome_column=None,
-                         ko_column="accepted_ko", database_dir=None, metabolic_pathways=None) -> dict:
+                         ko_column="accepted_ko", database_dir=None, metabolic_pathways=None,
+                         modules_table=None) -> dict:
     """Features per genome: {feature_type: {genome: {feature_id: description}}}.
 
     Every genome in the annotation table is present for every feature type, even
@@ -281,7 +283,8 @@ def read_genome_features(annotation_table, features=("ko",), *, gene_genome_map=
     """
     found = _read_genome_features(annotation_table, features, gene_genome_map=gene_genome_map,
                                   genome_column=genome_column, ko_column=ko_column,
-                                  database_dir=database_dir, metabolic_pathways=metabolic_pathways)
+                                  database_dir=database_dir, metabolic_pathways=metabolic_pathways,
+                                  modules_table=modules_table)
     result = {}
     for feature_type, presence in found.presence.items():
         by_genome = {genome: {} for genome in found.genomes}
@@ -292,7 +295,7 @@ def read_genome_features(annotation_table, features=("ko",), *, gene_genome_map=
 
 
 def _read_genome_features(annotation_table, features, *, gene_genome_map, genome_column, ko_column,
-                          database_dir, metabolic_pathways) -> GenomeFeatures:
+                          database_dir, metabolic_pathways, modules_table) -> GenomeFeatures:
     """Read and validate the annotation table once, then build each requested presence table.
 
     Checks run in the order the original row-by-row reader applied them, so
@@ -362,7 +365,13 @@ def _read_genome_features(annotation_table, features, *, gene_genome_map, genome
         presence["cazy"] = (_assignments(genomes, dbcan_ids, families, "-")
                             .unique(["genome", "feature"], keep="first", maintain_order=True))
     if "specialisation" in features:
+        if metabolic_pathways is None:
+            raise ValueError("The specialisation feature needs a kolach_metabolic_pathways.tsv table")
         presence["specialisation"] = _specialisation_presence(metabolic_pathways, genome_order)
+    if "module" in features:
+        if modules_table is None:
+            raise ValueError("The module feature needs a kolach_kegg_modules.tsv table")
+        presence["module"] = _module_presence(modules_table, genome_order)
     return GenomeFeatures(genome_order, {feature: presence[feature] for feature in features})
 
 
@@ -382,26 +391,66 @@ def _pathway_presence(ko_assignments: pl.DataFrame, pathway_map: dict) -> pl.Dat
             .select("genome", feature="pathway", description="name"))
 
 
-def _specialisation_presence(metabolic_pathways, genome_order) -> pl.DataFrame:
-    """Called specialisation pathways per annotated genome; every annotated genome must have been assessed."""
-    if metabolic_pathways is None:
-        raise ValueError("The specialisation feature needs a kolach_metabolic_pathways.tsv table")
-    shape = scan_table(metabolic_pathways)
-    check_shape(shape, metabolic_pathways)
-    if not {"genome", "pathway", "called"} <= set(shape.header):
-        raise ValueError(f"{metabolic_pathways} needs genome, pathway and called columns")
-    calls = parse_table(metabolic_pathways, shape, columns=["genome", "pathway", "called"])
+def _read_called_rows(table, genome_order, columns: list[str], bool_parser) -> tuple[pl.DataFrame, dict]:
+    """Read and validate a genome-level call table for the annotated genomes."""
+    shape = scan_table(table)
+    check_shape(shape, table)
+    if not set(columns) <= set(shape.header):
+        required = ", ".join(columns[:-1]) + " and " + columns[-1]
+        raise ValueError(f"{table} needs {required} columns")
+    calls = parse_table(table, shape, columns=columns)
     # Rows for genomes outside the annotation table are ignored, including their `called` values.
     calls = calls.filter(pl.col("genome").is_in(genome_order))
-    called, errors = parse_distinct(calls["called"], parse_bool)
+    called, errors = parse_distinct(calls["called"], bool_parser)
     raise_first_problem([(calls["called"].is_in(list(errors)), lambda row: str(errors[calls["called"][row]]))])
     assessed = set(calls["genome"])
     missing = [genome for genome in genome_order if genome not in assessed]
     if missing:
-        raise ValueError(f"{len(missing)} genome(s) have no rows in {metabolic_pathways}, e.g. {missing[0]!r}")
+        raise ValueError(f"{len(missing)} genome(s) have no rows in {table}, e.g. {missing[0]!r}")
+    return calls, called
+
+
+def _specialisation_presence(metabolic_pathways, genome_order) -> pl.DataFrame:
+    """Called AnnoGuild specialisation pathways per annotated genome."""
+    calls, called = _read_called_rows(metabolic_pathways, genome_order, ["genome", "pathway", "called"], parse_bool)
     return (calls.filter(lookup(calls["called"], called, dtype=pl.Boolean))
             .select("genome", feature="pathway", description=pl.lit("-", pl.String))
             .unique(["genome", "feature"], keep="first", maintain_order=True))
+
+
+def _module_presence(modules_table, genome_order) -> pl.DataFrame:
+    """Called KEGG modules per annotated genome, requiring a consistent module inventory."""
+    calls, called = _read_called_rows(
+        modules_table, genome_order, ["genome", "module_id", "called", "module_name"], _parse_module_call
+    )
+    _require_complete_module_assessments(calls, modules_table)
+    return (calls.filter(lookup(calls["called"], called, dtype=pl.Boolean))
+            .select("genome", feature="module_id", description="module_name")
+            .unique(["genome", "feature"], keep="first", maintain_order=True))
+
+
+def _parse_module_call(value: str) -> bool:
+    if value.strip().lower() not in {"true", "false", "1", "0"}:
+        raise ValueError(f"Expected a Boolean module call, got {value!r}")
+    return parse_bool(value)
+
+
+def _require_complete_module_assessments(calls: pl.DataFrame, table) -> None:
+    genomes, ids = calls["genome"], calls["module_id"]
+    raise_first_problem([
+        (~ids.str.contains(f"^{MODULE_ID.pattern}$"),
+         lambda row: f"Invalid KEGG module ID {ids[row]!r} in {table}"),
+        (repeated_rows(genomes, ids),
+         lambda row: f"Duplicate assessment for genome {genomes[row]!r}, module {ids[row]} in {table}"),
+    ])
+    expected = set(ids)
+    # With unique genome/module pairs, the full count guarantees an assessment for each module.
+    for genome, count in calls.group_by("genome", maintain_order=True).len().iter_rows():
+        if count != len(expected):
+            observed = set(calls.filter(pl.col("genome") == genome)["module_id"])
+            missing = min(expected - observed)
+            raise ValueError(f"Genome {genome!r} has no assessment for KEGG module {missing} in {table}; "
+                             "use the same module inventory for every genome")
 
 
 def _hierarchy_path(database_dir) -> Path:
@@ -586,7 +635,7 @@ def _file_record(path) -> dict:
 
 def compare_groups(annotation_table, groups_file, output_dir, *, features=("ko",), gene_genome_map=None,
                    genome_column=None, ko_column="accepted_ko", database_dir=None, metabolic_pathways=None,
-                   include_ungrouped=False, qlambda=None, verbose=True) -> dict[str, Path]:
+                   modules_table=None, include_ungrouped=False, qlambda=None, verbose=True) -> dict[str, Path]:
     """Run the enrichment for each feature type and write its tables; returns the written paths."""
     features = list(dict.fromkeys(features))
     if qlambda is not None and not 0.05 <= qlambda < 1:
@@ -594,7 +643,8 @@ def compare_groups(annotation_table, groups_file, output_dir, *, features=("ko",
     groups = read_groups(groups_file)
     found = _read_genome_features(annotation_table, features, gene_genome_map=gene_genome_map,
                                   genome_column=genome_column, ko_column=ko_column,
-                                  database_dir=database_dir, metabolic_pathways=metabolic_pathways)
+                                  database_dir=database_dir, metabolic_pathways=metabolic_pathways,
+                                  modules_table=modules_table)
     assigned, ungrouped = assign_groups(found.genomes, groups, include_ungrouped)
     if verbose and ungrouped and not include_ungrouped:
         print(f"[kolach] {len(ungrouped)} genome(s) without a group are excluded (use --include-ungrouped "
@@ -630,6 +680,7 @@ def compare_groups(annotation_table, groups_file, output_dir, *, features=("ko",
                      for group in sorted(set(assigned.values()))}
     inputs = {"annotations": annotation_table, "groups": groups_file, "genome_map": gene_genome_map,
               "metabolic_pathways": metabolic_pathways if "specialisation" in features else None,
+              "kegg_modules": modules_table if "module" in features else None,
               "kegg_hierarchy": _hierarchy_path(database_dir) if "pathway" in features else None}
     metadata = {
         "kolach_version": package_version(),

@@ -153,6 +153,31 @@ class TestWorkflowConfig(unittest.TestCase):
         self.assertIn("1 duplicate gene ID(s): g1", err.getvalue())
         run.assert_not_called()
 
+    def test_annotation_specialisations_require_a_valid_offline_module_cache(self):
+        from tests.test_kegg_modules import module_record, write_fixture_cache
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(cli, "check_annotation_dependencies"), \
+                mock.patch("kolach.integrate.read_fasta_ids", return_value=["g1"]), \
+                mock.patch.object(cli, "run_workflow", return_value=0) as run:
+            base = ["annotate", "-p", "p.faa", "-D", tmp, "-d", "kofam"]
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                cli.main([*base, "-W"])
+            self.assertIn("require --add-specialisations", err.getvalue())
+            for content in (None, "invalid JSON"):
+                with self.subTest(content=content):
+                    if content is not None:
+                        (Path(tmp) / "kegg_modules.json").write_text(content)
+                    with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                        cli.main([*base, "-S"])
+                    self.assertIn("kolach download --databases dbcan graftm", err.getvalue())
+                    run.assert_not_called()
+            write_fixture_cache(Path(tmp), {"M00001": module_record("K00001")})
+            cli.main([*base, "-S", "-U", "-W"])
+            config = run.call_args.args[1]
+            self.assertIs(config["include_signature"], True)
+            self.assertIs(config["write_matrices"], True)
+
     def test_annotate_config_with_genome_fasta(self):
         args = parse(
             "annotate", "--genome-fasta", "bins/mag_01.fna.gz", "--database-dir", "db",

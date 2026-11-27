@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import re
+import warnings
 
 import polars as pl
 
@@ -20,6 +21,10 @@ from kolach.tables import (
 
 from . import cazy as cazy_rules
 from .evaluate import DATA_DIR, evaluate_pathway, load_rules
+from .modules import (
+    MODULES_CACHE, MODULES_MATRIX, MODULES_TABLE, evaluate_kegg_modules, load_kegg_modules,
+    write_module_reports,
+)
 
 
 # KO signatures retain the old thresholds; only the missing comma is corrected.
@@ -335,12 +340,38 @@ def _marker_summary(markers: pl.DataFrame, genomes: dict) -> tuple[dict, dict]:
     return counts, unrefined
 
 
+def _module_cache(annotation_table, database_dir) -> Path | None:
+    """Resolve `kegg_modules.json`: explicit `--database-dir`, else recorded metadata, else None."""
+    if database_dir is not None:
+        return Path(database_dir).expanduser().resolve() / MODULES_CACHE
+    annotation_table = Path(annotation_table)
+    if annotation_table.name != "kolach_annotations.tsv":
+        return None
+    metadata_path = annotation_table.with_name("kolach_specialisation_metadata.json")
+    if not metadata_path.is_file():
+        return None
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    recorded = metadata.get("kegg_modules") or {}
+    if not recorded.get("path"):
+        return None
+    cache_path = Path(recorded["path"])
+    if not cache_path.is_file():
+        raise FileNotFoundError(
+            f"KEGG module cache {cache_path} recorded by the annotation run is missing; "
+            "pass --database-dir with a current cache")
+    if recorded.get("sha256") and hashlib.sha256(cache_path.read_bytes()).hexdigest() != recorded["sha256"]:
+        warnings.warn(f"KEGG module cache {cache_path} changed since the annotation run; "
+                      "module results may differ", stacklevel=3)
+    return cache_path
+
+
 def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=None,
                gene_genome_map=None, ko_column="accepted_ko", markers=None,
                cazy_from_dbcan=False, product_table=None, cazy_product=None,
                reaction_threshold=0.7, ko_threshold=0.6, reactions_file=None,
-               pathways_file=None, graftm_manifest=None, graftm_bundle=None) -> dict[str, Path]:
-    """Run the complete genome-level analysis; no databases or network required.
+               pathways_file=None, graftm_manifest=None, graftm_bundle=None, database_dir=None,
+               include_signature=False, write_matrices=False) -> dict[str, Path]:
+    """Run genome-level analysis offline, using a KEGG module cache when supplied.
 
     `kolach annotate --add-specialisations` supplies `markers` (the GraftM table)
     and `cazy_from_dbcan=True`. `product_table` and `cazy_product` import legacy
@@ -352,10 +383,26 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
         if not math.isfinite(threshold) or not 0 <= threshold <= 1:
             raise ValueError("Coverage thresholds must be finite and within [0, 1]")
 
+    module_cache = _module_cache(annotation_table, database_dir)
+    if module_cache is not None:
+        if not module_cache.is_file():
+            raise FileNotFoundError(f"KEGG module cache {module_cache} is missing; run `kolach download`")
+        module_cache = module_cache.resolve()
+        modules, module_digest = load_kegg_modules(module_cache)
+    elif include_signature or write_matrices:
+        raise ValueError("KEGG module output requires a cache; supply --database-dir after running `kolach download`")
+
     # 1. Aggregate the selected accepted annotations and optional refinements.
     # Each input table is read once; the annotations are reused for CAZy evidence.
     annotations = read_table(annotation_table)
     genomes = _genome_genes(annotations, ko_column, genome_id, genome_column, gene_genome_map)
+    if module_cache is not None:
+        # KEGG definitions use the selected KOs before AnnoGuild's marker refinements.
+        genome_kos = {genome: set().union(*genes.values()) for genome, genes in genomes.items()}
+        module_rows = evaluate_kegg_modules(
+            modules, genome_kos, reaction_threshold=reaction_threshold, ko_threshold=ko_threshold,
+            include_signature=include_signature,
+        )
     marker_table = read_table(markers) if markers else None
     marker_counts, unrefined_gates = _marker_summary(marker_table, genomes) if markers else ({}, {})
     if markers:
@@ -485,5 +532,15 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
         "inputs": {name: {"path": str(Path(path).resolve()), "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
                    for name, path in {**inputs, **rule_inputs}.items() if path is not None},
     })
+    if module_cache is not None:
+        paths.update(write_module_reports(out, module_rows, genomes, write_matrices))
+        provenance["kegg_modules"] = {
+            "path": str(module_cache), "sha256": module_digest,
+            "include_signature": include_signature, "write_matrices": write_matrices,
+        }
     paths["metadata"].write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    if module_cache is None:
+        (out / MODULES_TABLE).unlink(missing_ok=True)
+    if module_cache is None or not write_matrices:
+        (out / MODULES_MATRIX).unlink(missing_ok=True)
     return paths

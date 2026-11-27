@@ -1,11 +1,17 @@
 from kolach.metabolism.specialise import specialise
 from kolach.metabolism.evaluate import DATA_DIR
+from kolach.metabolism.modules import MODULES_CACHE, MODULES_MATRIX, MODULES_TABLE
+
+INCLUDE_SIGNATURE = str(config.get("include_signature", False)).lower() in ("true", "1", "yes")
+WRITE_MATRICES = str(config.get("write_matrices", False)).lower() in ("true", "1", "yes")
 
 SPECIALISATION_FILES = [
     "kolach_product_refined.tsv", "kolach_specialisations.tsv",
     "kolach_metabolic_pathways.tsv", "kolach_specialisation_assessment.tsv",
-    "kolach_specialisation_metadata.json", "kolach_cazy_substrates.tsv",
+    "kolach_specialisation_metadata.json", "kolach_cazy_substrates.tsv", MODULES_TABLE,
 ]
+if WRITE_MATRICES:
+    SPECIALISATION_FILES.append(MODULES_MATRIX)
 GENE_GENOME_MAP = (str(Path(config["gene_genome_map"]).expanduser().resolve())
                    if config.get("gene_genome_map") else None)
 # Rule data are inputs so edits to bundled definitions trigger a rerun.
@@ -24,13 +30,17 @@ rule specialise_genomes:
         markers=f"{OUTDIR}/kolach_graftm_markers.tsv",
         genome_map=[GENE_GENOME_MAP] if GENE_GENOME_MAP else [],
         graftm_manifest=f"{GRAFTM_DIR}/manifest.json",
+        kegg_modules=str(DB_DIR / MODULES_CACHE),
         rules=SPECIALISATION_RULES
     output:
         [f"{OUTDIR}/{filename}" for filename in SPECIALISATION_FILES]
     params:
         # Config used only inside run is invisible to Snakemake's change tracking.
         genome_id=GENOME_ID,
-        genome_map=GENE_GENOME_MAP
+        genome_map=GENE_GENOME_MAP,
+        database_dir=str(DB_DIR),
+        include_signature=INCLUDE_SIGNATURE,
+        write_matrices=WRITE_MATRICES
     run:
         specialise(
             input.annotations, OUTDIR,
@@ -39,4 +49,7 @@ rule specialise_genomes:
             markers=input.markers,
             cazy_from_dbcan=True,
             graftm_manifest=input.graftm_manifest,
+            database_dir=params.database_dir,
+            include_signature=params.include_signature,
+            write_matrices=params.write_matrices,
         )

@@ -8,6 +8,7 @@ AnnoGuild's guild labels from Kolach's own outputs. It needs no manual inputs:
 3. GraftM, which refines KOs shared by several functions (pmoA/amoA,
    dsrA/rdsrA, narG/nxrA, ...).
 4. EMERGE pathway rules and AnnoGuild's guild priorities, per genome.
+5. KEGG module coverage and calls from the selected KOs.
 
 `kolach pathway` remains a separate gene-level KEGG BRITE lookup.
 
@@ -33,6 +34,11 @@ directory of genome FASTAs in one call is planned.
 
 `--add-specialisations` adds `dbcan` to `--databases` if it is missing, and a
 gene/genome map is checked against the FASTA before any search starts.
+It requires `kegg_modules.json` in the database directory. If the directory
+predates the module cache, rerun `kolach download --database-dir kolach-db
+--databases dbcan graftm` to fetch it. The download uses the KEGG REST API, which
+KEGG provides for academic use. Annotation and re-evaluation read the cache offline.
+[KEGG API](https://www.kegg.jp/kegg/rest/rest.html)
 `environment.yaml` installs the GraftM tools (`graftM`, `pplacer`, `guppy`,
 `hmmsearch`, `hmmalign`); update an existing environment with
 `conda env update -f environment.yaml`. GraftM is pip-installed so HMMER stays
@@ -51,6 +57,32 @@ It reads `kolach_annotations.tsv` (with its dbCAN columns) and
 `kolach_graftm_markers.tsv`, reuses the genome grouping recorded by the annotate
 run (or `--genome-id` / `--gene-genome-map`), and writes to a separate
 `--output-dir` so the workflow's own reports are never overwritten.
+
+### KEGG module completeness
+
+Kolach uses the selected KO assignments before GraftM refinement for the
+KEGG module report. Reaction coverage is the fraction of required steps with
+some evidence. KO coverage is the fraction of required components present over
+all required steps, scored as for EMERGE pathways (section 4). The default call requires reaction coverage of at least
+0.7 and KO coverage of at least 0.6. In `specialise`, `--reaction-threshold`
+and `--ko-threshold` apply to the EMERGE and KEGG evaluations.
+
+`strict_step_completeness` is the fraction of required steps with all
+components of at least one alternative present. Optional components and
+`--` placeholders are excluded from the step count. Use `--include-signature`
+to assess signature modules as well. A signature that references another
+module uses that module's Boolean call. Use `--write-matrices` for a wide
+Boolean matrix alongside the long-form report.
+
+Standalone `specialise` reuses the cache path, `--include-signature` and
+`--write-matrices` recorded in the source annotation directory. It stops if
+the recorded cache is gone and warns if its SHA-256 digest has changed. Use
+`--database-dir` to select a different cache or add module reporting to an
+older run. The report records the cache path and digest in
+`kolach_specialisation_metadata.json`.
+
+The [worked citrate cycle example](kegg-module-verification.md) shows the
+calculation for all eight steps and checks the resulting TSV row.
 
 ## 2. Which KOs count
 
@@ -375,6 +407,8 @@ in the assessment report.
 | `kolach_metabolic_pathways.tsv` | Coverage, signatures, route, supporting/missing evidence and assessment |
 | `kolach_specialisation_assessment.tsv` | Evidence sources, GraftM status counts, signature-only CAZy label, supported pathways, all N/S roles, heuristic flags |
 | `kolach_cazy_substrates.tsv` | Every DRAM2 substrate per genome, with matched pairs and genes |
+| `kolach_kegg_modules.tsv` | One row per genome and assessed module, with the call, coverage, required step count, and feature evidence |
+| `kolach_kegg_module_matrix.tsv` | One Boolean column per assessed module, available with `--write-matrices` |
 | `kolach_graftm_markers.tsv` (+ `.log`) | GraftM outcome per gated protein and package; GraftM logs |
 | `kolach_specialisation_metadata.json` | Sources (AnnoGuild and dram-rules commits, GraftM bundle manifest), thresholds, policies and SHA-256 hashes of inputs and rules |
 

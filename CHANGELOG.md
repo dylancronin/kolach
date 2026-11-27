@@ -2,6 +2,15 @@
 
 ## Unreleased — AnnoGuild specialisation on main
 
+### Added
+
+- KEGG module completeness in `specialise` and `annotate --add-specialisations`:
+  `kolach_kegg_modules.tsv` reports per-genome reaction coverage, KO coverage,
+  strict step completeness and calls from a `kegg_modules.json` cache that
+  `kolach download` fetches from the KEGG REST API (`--include-signature`,
+  `--write-matrices`). `kolach compare --features module` tests called modules
+  across genome groups (`--modules-table`).
+
 ### Changed
 
 - Pathway coverage corrects three AnnoGuild behaviours. Wholly absent

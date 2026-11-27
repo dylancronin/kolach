@@ -179,8 +179,8 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=["eggnog", "kofam", "deepkoala", "dbcan", "graftm"],
         required=True,
-        help="Databases to download. The KEGG Orthology hierarchy (ko00001.json) used by "
-        "--add-pathways is always fetched alongside them. Specialisation needs dbcan and graftm.",
+        help="Databases to download. The KEGG Orthology hierarchy (ko00001.json) and module cache "
+        "(kegg_modules.json) are fetched alongside them. Specialisation also needs dbcan and graftm.",
     )
 
     download_parser.add_argument(
@@ -348,8 +348,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     annotate_parser.add_argument(
         "-S", "--add-specialisations", action="store_true",
-        help="Predict genome-level pathways and AnnoGuild guilds. Also runs dbCAN (CAZy substrates) "
+        help="Predict genome-level pathways, KEGG modules, and AnnoGuild guilds. Also runs dbCAN (CAZy substrates) "
         "and GraftM (marker refinement); needs `kolach download --databases dbcan graftm`.")
+    annotate_parser.add_argument("-U", "--include-signature", action="store_true",
+                                 help="Include KEGG signature modules with --add-specialisations.")
+    annotate_parser.add_argument("-W", "--write-matrices", action="store_true",
+                                 help="Write the wide KEGG module matrix with --add-specialisations.")
     annotate_group = annotate_parser.add_mutually_exclusive_group()
     annotate_group.add_argument(
         "-i", "--genome-id",
@@ -464,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     # directory, e.g. with other thresholds. It needs no databases.
     specialise_parser = subparsers.add_parser(
         "specialise",
-        help="Re-evaluate pathways and AnnoGuild specialisations from an `annotate --add-specialisations` output directory.",
+        help="Re-evaluate pathways, KEGG modules, and AnnoGuild specialisations from a completed annotation run.",
     )
     specialise_parser.add_argument(
         "-a", "--annotation-dir", required=True,
@@ -483,12 +487,18 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="Minimum KO coverage of the best route (default: 0.6).")
     specialise_parser.add_argument("-R", "--reactions-file", help="Custom reaction TSV (pathway, reaction_id, definition).")
     specialise_parser.add_argument("-P", "--pathways-file", help="Custom EMERGE refined pathway TSV.")
+    specialise_parser.add_argument("-D", "--database-dir",
+                                   help="Directory containing kegg_modules.json. Defaults to the recorded cache.")
+    specialise_parser.add_argument("-s", "--include-signature", action="store_true",
+                                   help="Include KEGG signature modules.")
+    specialise_parser.add_argument("-w", "--write-matrices", action="store_true",
+                                   help="Write the wide KEGG module matrix.")
 
     # Functional enrichment across groups of genomes (anvi'o's
     # anvi-compute-functional-enrichment-across-genomes). No Snakemake.
     compare_parser = subparsers.add_parser(
         "compare",
-        help="Test which KOs, KEGG pathways, CAZy families or specialisation pathways are enriched "
+        help="Test which KOs, KEGG pathways, KEGG modules, CAZy families or specialisation pathways are enriched "
              "in groups of genomes (anvi'o functional enrichment).",
     )
     compare_parser.add_argument(
@@ -503,9 +513,9 @@ def build_parser() -> argparse.ArgumentParser:
     compare_genomes.add_argument(
         "-c", "--genome-column", help="Annotation-table column naming each gene's genome (default: 'genome').")
     compare_parser.add_argument(
-        "-f", "--features", nargs="+", choices=["ko", "pathway", "cazy", "specialisation"], default=["ko"],
+        "-f", "--features", nargs="+", choices=["ko", "pathway", "cazy", "specialisation", "module"], default=["ko"],
         help="Feature types to test (default: ko). pathway needs --database-dir; cazy needs dbCAN "
-             "columns; specialisation needs --metabolic-pathways-table.")
+             "columns; specialisation needs --metabolic-pathways-table; module needs --modules-table.")
     compare_parser.add_argument("-k", "--ko-column", default="accepted_ko",
                                 help="Column with KO identifiers (default: 'accepted_ko').")
     compare_parser.add_argument(
@@ -513,6 +523,8 @@ def build_parser() -> argparse.ArgumentParser:
     compare_parser.add_argument(
         "-m", "--metabolic-pathways-table",
         help="kolach_metabolic_pathways.tsv from `annotate --add-specialisations` or `specialise`.")
+    compare_parser.add_argument(
+        "-M", "--modules-table", help="kolach_kegg_modules.tsv from `annotate --add-specialisations` or `specialise`.")
     compare_parser.add_argument(
         "-u", "--include-ungrouped", action="store_true",
         help="Compare genomes missing from --groups as a group named 'UNGROUPED' (default: exclude them).")
@@ -605,6 +617,8 @@ def annotate_config(args) -> dict:
         config["protein_fasta"] = args.protein_fasta
     if args.add_specialisations:
         # Specialisation needs dbCAN's CAZy evidence; add it rather than fail.
+        config["include_signature"] = args.include_signature
+        config["write_matrices"] = args.write_matrices
         if "dbcan" not in config["databases"]:
             config["databases"].append("dbcan")
         if not args.gene_genome_map:
@@ -743,6 +757,20 @@ def check_gene_genome_map(path, gene_ids) -> None:
         raise ValueError(f"{len(missing)} FASTA gene(s) have no genome in {path}, e.g. {missing[:3]}")
 
 
+def check_kegg_module_cache(database_dir) -> None:
+    """Fail before launching the workflow if `kegg_modules.json` is missing or invalid."""
+    from kolach.metabolism.modules import MODULES_CACHE, load_kegg_modules
+
+    cache = Path(database_dir).expanduser() / MODULES_CACHE
+    download_cmd = f"kolach download --databases dbcan graftm --database-dir {database_dir}"
+    if not cache.is_file():
+        raise ValueError(f"KEGG module cache {cache} is missing. Run `{download_cmd}`.")
+    try:
+        load_kegg_modules(cache)
+    except ValueError as exc:
+        raise ValueError(f"{exc}. Remove the invalid cache and run `{download_cmd}`.") from exc
+
+
 def check_annotation_dependencies(databases, specialisations=False, genome=False) -> None:
     """Fail before launching the workflow if a selected method cannot run."""
     if genome:
@@ -827,6 +855,8 @@ def main(argv=None):
     if args.command == "annotate":
         if not args.add_specialisations and (args.genome_id or args.gene_genome_map):
             parser.error("--genome-id and --gene-genome-map require --add-specialisations")
+        if not args.add_specialisations and (args.include_signature or args.write_matrices):
+            parser.error("--include-signature and --write-matrices require --add-specialisations")
         if args.genome_id is not None and not args.genome_id.strip():
             parser.error("--genome-id cannot be empty")
         if args.databases is None:
@@ -880,6 +910,8 @@ def main(argv=None):
 
         config = annotate_config(args)
         try:
+            if args.add_specialisations:
+                check_kegg_module_cache(args.database_dir)
             check_annotation_dependencies(config["databases"], args.add_specialisations,
                                           genome=bool(args.genome_fasta))
             # Duplicate IDs would only be rejected at the integrate step, after
@@ -954,6 +986,12 @@ def main(argv=None):
                 reaction_threshold=args.reaction_threshold, ko_threshold=args.ko_threshold,
                 reactions_file=args.reactions_file, pathways_file=args.pathways_file,
                 graftm_bundle=recorded.get("graftm_bundle"),
+                database_dir=args.database_dir,
+                # Keep the annotate run's module options unless asked for more.
+                include_signature=args.include_signature
+                or bool((recorded.get("kegg_modules") or {}).get("include_signature")),
+                write_matrices=args.write_matrices
+                or bool((recorded.get("kegg_modules") or {}).get("write_matrices")),
             )
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach specialise: error: {error}\n")
@@ -966,12 +1004,15 @@ def main(argv=None):
             parser.error("--features pathway requires --database-dir")
         if "specialisation" in args.features and not args.metabolic_pathways_table:
             parser.error("--features specialisation requires --metabolic-pathways-table")
+        if "module" in args.features and not args.modules_table:
+            parser.error("--features module requires --modules-table")
         try:
             compare_groups(
                 args.annotation_table, args.groups, args.output_dir,
                 features=args.features, gene_genome_map=args.gene_genome_map,
                 genome_column=args.genome_column, ko_column=args.ko_column,
                 database_dir=args.database_dir, metabolic_pathways=args.metabolic_pathways_table,
+                modules_table=args.modules_table,
                 include_ungrouped=args.include_ungrouped, qlambda=args.qlambda,
             )
         except (ValueError, OSError) as error:

@@ -46,7 +46,10 @@ if targets:
     # KEGG Orthology hierarchy used by --add-pathways, fetched up front so the
     # annotation workflow does not need network access.
     KEGG_HIERARCHY = str(DB_DIR / "ko00001.json")
-    targets.append(KEGG_HIERARCHY)
+    from kolach.metabolism.modules import MODULES_CACHE
+
+    KEGG_MODULES = str(DB_DIR / MODULES_CACHE)
+    targets.extend([KEGG_HIERARCHY, KEGG_MODULES])
     include: "rules/download_kegg.smk"
 
 localrules: all
