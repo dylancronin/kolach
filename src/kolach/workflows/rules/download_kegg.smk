@@ -1,17 +1,21 @@
 import sys
 
-from kolach.pathways import download_kegg_hierarchy
-
 # Light step: runs in the controller job under --executor slurm.
 localrules: download_kegg_hierarchy, download_kegg_modules
 
 rule download_kegg_hierarchy:
     output:
-        KEGG_HIERARCHY
+        # Keep the previous file while a refresh (--refresh-kegg) downloads its replacement.
+        update(KEGG_HIERARCHY)
     params:
-        data_dir=str(DB_DIR)
-    run:
-        download_kegg_hierarchy(params.data_dir, force_download=True)
+        data_dir=str(DB_DIR),
+        python=sys.executable,
+        downloader=("import sys\n"
+                    "from kolach.pathways import download_kegg_hierarchy\n"
+                    "download_kegg_hierarchy(sys.argv[1], force_download=True)")
+    # Shell, not run: see download_kegg_modules.
+    shell:
+        "{params.python:q} -c {params.downloader:q} {params.data_dir:q}"
 
 rule download_kegg_modules:
     output:

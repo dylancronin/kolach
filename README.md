@@ -74,8 +74,13 @@ kolach download --database-dir /path/to/databases --databases kofam deepkoala eg
 
 Optional download flags:
 - `--deepkoala-release`: Model release tag (`latest` or release tag like `202608`, default: `latest`). `latest` is resolved against GenomeNet on every run, so re-running the download picks up newly published models.
+- `--refresh-kegg`: re-download the KEGG Orthology hierarchy and module cache even if present. With no `--databases`, only these two files are fetched. A failed refresh keeps the existing files. Use it also to repair an empty or corrupt `ko00001.json`, which an ordinary download treats as present.
 
-The KEGG Orthology hierarchy (`ko00001.json`) used by `--add-pathways` is downloaded alongside the selected databases, so annotation runs do not need network access.
+The KEGG Orthology hierarchy (`ko00001.json`) used by `--add-pathways` and the KEGG module cache (`kegg_modules.json`) used by `--add-specialisations` are downloaded alongside the selected databases when missing, so annotation runs do not need network access. Existing copies are reused; refresh them with:
+
+```bash
+kolach download --database-dir /path/to/databases --refresh-kegg
+```
 
 ### 2. Annotate Proteins or Genomes
 

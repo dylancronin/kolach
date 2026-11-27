@@ -353,6 +353,21 @@ class TestSlurmExecutor(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["cores"], 2)
         self.assertEqual(run.call_args.kwargs["config_dir"], Path("out") / ".kolach")
 
+    def test_download_refresh_kegg_force_runs_only_the_kegg_rules(self):
+        with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+            cli.main(["download", "--database-dir", "db", "--refresh-kegg"])
+        self.assertEqual(run.call_args.kwargs["extra_args"],
+                         ["--rerun-triggers", "mtime", "--forcerun", "download_kegg_hierarchy",
+                          "download_kegg_modules", "--keep-going"])
+        config = run.call_args.args[1]
+        self.assertEqual((config["databases"], config["refresh_kegg"]), ([], True))
+        with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+            cli.main(["download", "--database-dir", "db", "--databases", "kofam"])
+        self.assertEqual(run.call_args.kwargs["extra_args"], ["--rerun-triggers", "mtime"])
+        self.assertFalse(run.call_args.args[1]["refresh_kegg"])
+        self.assert_main_rejected(["download", "--database-dir", "db"],
+                                  "--databases is required unless --refresh-kegg")
+
     def test_download_slurm_arguments(self):
         with mock.patch.object(cli, "run_workflow", return_value=0) as run:
             cli.main(["download", "--database-dir", "db", "--databases", "kofam", "eggnog",

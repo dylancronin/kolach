@@ -713,7 +713,7 @@ else:
 
             rerun = work / "standalone"
             result = subprocess.run(
-                [sys.executable, "-m", "kolach.cli", "specialise", "-a", str(out), "-o", str(rerun), "-s", "-w"],
+                [sys.executable, "-m", "kolach.cli", "specialise", "-a", str(out), "-o", str(rerun), "-U", "-W"],
                 env=env, cwd=work, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -92,6 +93,62 @@ class TestWorkflowDryRun(unittest.TestCase):
         for target in ("download_dbcan", "download_kegg_hierarchy", "manifest.json",
                        "CAZy.dmnd", "dbCAN.hmm", "dbCAN-sub.hmm", "fam-substrate-mapping.tsv"):
             self.assertIn(target, out)
+
+    def test_refresh_kegg_replaces_both_files_and_keeps_them_on_failure(self):
+        from tests.test_kegg_modules import flat_entry, module_record, write_fixture_cache
+
+        cache = write_fixture_cache(self.db, {"M00001": module_record("K00001")})
+        hierarchy = self.db / "ko00001.json"
+        hierarchy.write_text(json.dumps({"name": "old", "children": []}))
+        originals = cache.read_bytes(), hierarchy.read_bytes()
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(self.dir), str(SRC)]),
+               "XDG_CACHE_HOME": str(self.dir / "cache")}
+        command = [sys.executable, "-m", "kolach.cli", "download", "-D", str(self.db), "-K"]
+
+        def run(fake):
+            (self.dir / "sitecustomize.py").write_text(fake)
+            return subprocess.run(command, cwd=self.dir, capture_output=True, text=True, env=env)
+
+        def fake(hierarchy_fails, modules_fail):
+            return ("import json\n"
+                    "from pathlib import Path\n"
+                    "from kolach import pathways\n"
+                    "from kolach.metabolism import modules\n"
+                    f"listing, batch = {listing!r}, {batch!r}\n"
+                    "def fetch_modules(endpoint):\n"
+                    f"    if {modules_fail}:\n"
+                    "        raise OSError('offline test: KEGG modules unavailable')\n"
+                    "    return listing if endpoint.startswith('list') else batch\n"
+                    "def fetch_hierarchy(request, destination, validate=None):\n"
+                    f"    if {hierarchy_fails}:\n"
+                    "        raise OSError('offline test: KEGG hierarchy unavailable')\n"
+                    "    Path(destination).write_text(json.dumps({'name': 'new', 'children': []}))\n"
+                    "modules._fetch = fetch_modules\n"
+                    "pathways.download_atomic = fetch_hierarchy\n"
+                    "modules.time.sleep = lambda seconds: None\n")
+
+        listing, batch = "M00002\tNew module\n", flat_entry("M00002", "K00002")
+        # Both refreshes fail: each is attempted and each old file is kept.
+        failed = run(fake(True, True))
+        output = failed.stdout + failed.stderr
+        self.assertNotEqual(failed.returncode, 0, output)
+        self.assertIn("KEGG hierarchy unavailable", output)
+        self.assertIn("KEGG modules unavailable", output)
+        self.assertEqual((cache.read_bytes(), hierarchy.read_bytes()), originals)
+
+        # Only the hierarchy fails: the module cache is still refreshed.
+        partial = run(fake(True, False))
+        self.assertNotEqual(partial.returncode, 0, partial.stdout + partial.stderr)
+        self.assertEqual(hierarchy.read_bytes(), originals[1])
+        self.assertEqual(list(json.loads(cache.read_text())["modules"]), ["M00002"])
+        cache.write_bytes(originals[0])
+
+        refreshed = run(fake(False, False))
+        self.assertEqual(refreshed.returncode, 0, refreshed.stdout + refreshed.stderr)
+        self.assertEqual(list(json.loads(cache.read_text())["modules"]), ["M00002"])
+        self.assertEqual(json.loads(hierarchy.read_text())["name"], "new")
+        # No database was selected, so nothing else is downloaded.
+        self.assertNotIn("download_kofam", refreshed.stdout + refreshed.stderr)
 
     def test_failed_kegg_module_refresh_keeps_existing_cache(self):
         from tests.test_kegg_modules import module_record, write_fixture_cache

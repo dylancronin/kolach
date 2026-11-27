@@ -42,9 +42,10 @@ if "deepkoala" in SELECTED_DBS:
     targets.append(f"{DEEPKOALA_DIR}/{DEEPKOALA_RELEASE}/manifest.json")
     include: "rules/download_deepkoala.smk"
 
-if targets:
+if targets or config.get("refresh_kegg"):
     # KEGG Orthology hierarchy used by --add-pathways, fetched up front so the
-    # annotation workflow does not need network access.
+    # annotation workflow does not need network access. `--refresh-kegg` alone
+    # fetches only these two files (the CLI force-runs their rules).
     KEGG_HIERARCHY = str(DB_DIR / "ko00001.json")
     from kolach.metabolism.modules import MODULES_CACHE
 
