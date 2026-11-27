@@ -297,6 +297,18 @@ class TestDeepkoalaDownloads(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), b"new weights")
             self.assertEqual(len(digest), 64)
 
+    def test_download_atomic_uses_umask_permissions(self):
+        # mkstemp makes 0600 files; a shared database directory needs group read.
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "file"
+            previous = os.umask(0o022)
+            try:
+                with mock.patch.object(download, "urlopen", return_value=io.BytesIO(b"data")):
+                    download.download_atomic("https://example.invalid/x", dest)
+            finally:
+                os.umask(previous)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o644)
+
     def test_resolve_release(self):
         with mock.patch.object(deepkoala, "get_available_releases", return_value=["202501", "202608"]):
             self.assertEqual(deepkoala.resolve_release("latest"), "202608")

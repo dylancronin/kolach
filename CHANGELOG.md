@@ -7,11 +7,22 @@
 - KEGG module completeness in `specialise` and `annotate --add-specialisations`:
   `kolach_kegg_modules.tsv` reports per-genome reaction coverage, KO coverage,
   strict step completeness and calls from a `kegg_modules.json` cache that
-  `kolach download` fetches from the KEGG REST API (`--include-signature`,
-  `--write-matrices`). `kolach compare --features module` tests called modules
-  across genome groups (`--modules-table`).
+  `kolach download` fetches from the KEGG REST API (`-U/--include-signature`,
+  `-W/--write-matrices` on both `annotate` and `specialise`). `kolach compare
+  --features module` tests called modules across genome groups
+  (`--modules-table`).
+- `kolach download -K/--refresh-kegg` re-downloads `ko00001.json` and
+  `kegg_modules.json`; `--databases` is optional with it. The old files stay
+  in place if the download fails, and each file is refreshed independently.
+- `kolach download` reruns a download only when its files are missing
+  (Snakemake `--rerun-triggers mtime`), so upgrading kolach no longer
+  re-fetches files that are already present.
 
 ### Changed
+
+- Downloaded files get the permissions the umask gives a normal write
+  instead of owner-only (0600), so a shared database directory stays
+  readable by the group.
 
 - Pathway coverage corrects three AnnoGuild behaviours. Wholly absent
   reactions now count in the KO-coverage denominator (their smallest

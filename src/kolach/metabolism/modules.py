@@ -27,6 +27,7 @@ from urllib.request import Request, urlopen
 import warnings
 
 from kolach import package_version
+from kolach.download import set_default_permissions
 from kolach.metabolism.evaluate import (
     Expression,
     PathwayRule,
@@ -361,11 +362,7 @@ def download_kegg_modules(database_dir, force_download=False, verbose=True) -> P
             handle.write("\n")
         # Validate every downloaded definition before replacing any existing cache.
         load_kegg_modules(temporary)
-        # mkstemp creates the file 0600; give it normal umask permissions so a
-        # shared database directory stays readable by the group.
-        umask = os.umask(0)
-        os.umask(umask)
-        os.chmod(temporary, 0o666 & ~umask)
+        set_default_permissions(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

@@ -178,9 +178,16 @@ def build_parser() -> argparse.ArgumentParser:
         "-d", "--databases",
         nargs="+",
         choices=["eggnog", "kofam", "deepkoala", "dbcan", "graftm"],
-        required=True,
-        help="Databases to download. The KEGG Orthology hierarchy (ko00001.json) and module cache "
-        "(kegg_modules.json) are fetched alongside them. Specialisation also needs dbcan and graftm.",
+        help="Databases to download (required unless --refresh-kegg is given). The KEGG Orthology "
+        "hierarchy (ko00001.json) and module cache (kegg_modules.json) are fetched alongside them "
+        "when missing. Specialisation also needs dbcan and graftm.",
+    )
+
+    download_parser.add_argument(
+        "-K", "--refresh-kegg",
+        action="store_true",
+        help="Re-download ko00001.json and kegg_modules.json even if present, to pick up KEGG updates. "
+        "The existing files are kept if a download fails.",
     )
 
     download_parser.add_argument(
@@ -489,9 +496,9 @@ def build_parser() -> argparse.ArgumentParser:
     specialise_parser.add_argument("-P", "--pathways-file", help="Custom EMERGE refined pathway TSV.")
     specialise_parser.add_argument("-D", "--database-dir",
                                    help="Directory containing kegg_modules.json. Defaults to the recorded cache.")
-    specialise_parser.add_argument("-s", "--include-signature", action="store_true",
+    specialise_parser.add_argument("-U", "--include-signature", action="store_true",
                                    help="Include KEGG signature modules.")
-    specialise_parser.add_argument("-w", "--write-matrices", action="store_true",
+    specialise_parser.add_argument("-W", "--write-matrices", action="store_true",
                                    help="Write the wide KEGG module matrix.")
 
     # Functional enrichment across groups of genomes (anvi'o's
@@ -539,8 +546,9 @@ def download_config(args) -> dict:
     """Workflow config for `kolach download`, with native JSON types."""
     return {
         "database_dir": args.database_dir,
-        "databases": list(args.databases),
+        "databases": list(args.databases or []),
         "deepkoala_release": args.deepkoala_release,
+        "refresh_kegg": bool(args.refresh_kegg),
     }
 
 
@@ -781,7 +789,8 @@ def check_annotation_dependencies(databases, specialisations=False, genome=False
         importlib.import_module("kolach.methods.graftm").check_dependencies()
 
 
-def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, config_dir=None) -> int:
+def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, config_dir=None,
+                 extra_args=()) -> int:
     """Run a bundled Snakefile with `config` passed as a JSON config file.
 
     A config file (rather than `--config key=value`) keeps values typed and stops
@@ -790,7 +799,8 @@ def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, conf
     With `slurm_args`, heavy rules are submitted as Slurm jobs and `cores` only
     covers the local rules. Those jobs re-read the config file on other nodes, so
     it is written to `config_dir` (a shared directory) rather than /tmp, under a
-    per-run name so another invocation cannot overwrite it mid-run.
+    per-run name so another invocation cannot overwrite it mid-run. `extra_args`
+    are passed to Snakemake unchanged (e.g. `--forcerun`).
     """
     if not shutil.which("snakemake"):
         raise FileNotFoundError(
@@ -809,7 +819,7 @@ def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, conf
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(config, handle, indent=2)
-        cmd = ["snakemake", "-s", str(snakefile_path)]
+        cmd = ["snakemake", "-s", str(snakefile_path), *extra_args]
         if not slurm_args:
             cmd += ["--cores", str(cores), "--configfile", config_path]
             return subprocess.run(cmd).returncode
@@ -891,6 +901,8 @@ def main(argv=None):
             parser.error(f"{', '.join(slurm_only)} require(s) --executor slurm")
 
     if args.command == "download":
+        if not args.databases and not args.refresh_kegg:
+            parser.error("--databases is required unless --refresh-kegg is given")
         config = download_config(args)
         if slurm_args and "deepkoala" in config["databases"]:
             from kolach.methods.deepkoala import resolve_release
@@ -900,8 +912,15 @@ def main(argv=None):
             except (OSError, ValueError) as exc:
                 parser.exit(1, f"kolach download: error: {exc}\n")
             config["deepkoala_release_resolved"] = True
+        # A download is done when its files exist: without mtime-only triggers, a
+        # kolach upgrade that edits a rule would re-download (and need network).
+        extra = ["--rerun-triggers", "mtime"]
+        if args.refresh_kegg:
+            # The KEGG outputs are update() files, so forcing them keeps the old copy
+            # until the replacement is validated; --keep-going tries both refreshes.
+            extra += ["--forcerun", "download_kegg_hierarchy", "download_kegg_modules", "--keep-going"]
         returncode = run_workflow("download.smk", config, cores=1, slurm_args=slurm_args,
-                                  config_dir=Path(args.database_dir) / ".kolach")
+                                  config_dir=Path(args.database_dir) / ".kolach", extra_args=extra)
         if returncode != 0:
             sys.exit(returncode)
 

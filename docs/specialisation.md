@@ -36,8 +36,11 @@ directory of genome FASTAs in one call is planned.
 gene/genome map is checked against the FASTA before any search starts.
 It requires `kegg_modules.json` in the database directory. If the directory
 predates the module cache, rerun `kolach download --database-dir kolach-db
---databases dbcan graftm` to fetch it. The download uses the KEGG REST API, which
-KEGG provides for academic use. Annotation and re-evaluation read the cache offline.
+--databases dbcan graftm` to fetch it. An existing cache is reused; to pick up
+newer KEGG definitions, run `kolach download --database-dir kolach-db
+--refresh-kegg`, which keeps the old cache if the download fails. The download
+uses the KEGG REST API, which KEGG provides for academic use. Annotation and
+re-evaluation read the cache offline.
 [KEGG API](https://www.kegg.jp/kegg/rest/rest.html)
 `environment.yaml` installs the GraftM tools (`graftM`, `pplacer`, `guppy`,
 `hmmsearch`, `hmmalign`); update an existing environment with
