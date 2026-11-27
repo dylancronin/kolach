@@ -1,4 +1,5 @@
-"""Behavioral tests, including 1,485 pinned AnnoGuild pathway comparisons.
+"""Behavioral tests, including 1,485 pinned AnnoGuild pathway comparisons
+(12 calls deliberately corrected; see CORRECTED_CALLS).
 
 Core feature tests require only Python's standard library. The optional workflow
 test uses installed Snakemake; existing integration and BRITE tests still use
@@ -22,6 +23,7 @@ from kolach.metabolism.evaluate import (
     PathwayRule, evaluate_pathway, expression_tokens, load_rules,
     parse_expression, signature_present,
 )
+from tests.reference import annoguild_evaluate_6ced9d6 as annoguild
 from kolach.metabolism.specialise import (
     add_markers, classify_specialisation, ko_predict_methanogen,
     parse_bool, read_annotations, read_product, specialise,
@@ -30,6 +32,23 @@ from kolach.metabolism.specialise import (
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# AnnoGuild calls that kolach's corrected coverage changes, as
+# (profile, pathway): kolach call. Every other parity call is unchanged.
+CORRECTED_CALLS = {
+    ("random_1", "methylotrophic_methanogenesis-h2_dependent"): False,
+    ("random_2", "methylotrophic_methanogenesis-h2_independent"): False,
+    ("random_3", "mannose_degradation-all"): False,
+    ("random_6", "sulfur_redox-dissimilatory_sulfate_reduction"): False,
+    ("random_7", "hydrogenotrophic_methanogenesis-all"): False,
+    ("random_11", "sulfur_redox-dissimilatory_sulfate_reduction"): False,
+    ("random_11", "mannose_degradation-all"): False,
+    ("random_11", "Wood_Ljungdahl-acetogen"): False,
+    ("random_11", "HPHB_DCHB-HPHB"): False,
+    ("random_12", "HPHB_DCHB-DCHB"): False,
+    ("random_17", "hydrogenotrophic_methanogenesis-all"): False,
+    ("random_17", "acetoclastic_methanogenesis-all"): False,
+}
+
 
 def read_rows(path):
     with open(path, newline="") as handle:
@@ -37,14 +56,14 @@ def read_rows(path):
 
 
 class TestEvaluator(unittest.TestCase):
-    def test_all_legacy_pathway_calls_and_coverage(self):
+    def test_frozen_annoguild_scorer_matches_parity_fixture(self):
         fixture = json.loads((ROOT / "tests/fixtures/annoguild_parity.json").read_text())
         rules = load_rules()
         self.assertEqual(len(rules), 55)
         for profile in fixture["profiles"]:
             for rule in rules:
                 with self.subTest(profile=profile["name"], pathway=rule.pathway_id):
-                    result = evaluate_pathway(rule, set(profile["kos"]))
+                    result = annoguild.evaluate_pathway(rule, set(profile["kos"]))
                     self.assertEqual(result["called"], profile["product"][rule.pathway_id])
                     for metric, expected in profile["metrics"][rule.pathway_id].items():
                         if metric == "signature_present" and rule.pathway_id == "nitrogen_redox-comammox":
@@ -52,6 +71,17 @@ class TestEvaluator(unittest.TestCase):
                             # Correct strict signature semantics are tested below.
                             continue
                         self.assertAlmostEqual(result[metric], expected)
+
+    def test_calls_match_annoguild_except_corrected_coverage(self):
+        fixture = json.loads((ROOT / "tests/fixtures/annoguild_parity.json").read_text())
+        rules = load_rules()
+        changed = {}
+        for profile in fixture["profiles"]:
+            for rule in rules:
+                called = evaluate_pathway(rule, set(profile["kos"]))["called"]
+                if called != profile["product"][rule.pathway_id]:
+                    changed[profile["name"], rule.pathway_id] = called
+        self.assertEqual(changed, CORRECTED_CALLS)
 
     def test_boolean_signature_and_precedence(self):
         expression = parse_expression(" (K00001 + K00002), K00003 ")
@@ -65,17 +95,106 @@ class TestEvaluator(unittest.TestCase):
                 parse_expression(definition)
 
     def test_partial_reaction_and_absent_reaction_denominator(self):
-        # Two of three reactions have some evidence (2/3). Only those reactions
-        # contribute to KO coverage: two observed subunits out of three (2/3).
+        # Two of three reactions have some evidence (2/3). KO coverage counts the
+        # absent reaction too: two observed KOs out of four required (2/4).
         rule = PathwayRule("example", {"1": parse_expression("K00001+K00002"),
                                       "2": parse_expression("K00003"),
                                       "3": parse_expression("K00004")}, (("1", "2", "3"),), None)
-        result = evaluate_pathway(rule, {"K00001", "K00003"}, 2/3, 2/3)
+        result = evaluate_pathway(rule, {"K00001", "K00003"}, 2/3, 0.5)
         self.assertTrue(result["called"])
         self.assertAlmostEqual(result["reaction_coverage"], 2/3)
-        self.assertAlmostEqual(result["ko_coverage"], 2/3)
+        self.assertAlmostEqual(result["ko_coverage"], 2/4)
         self.assertEqual(result["missing_features"], "K00002;K00004")
         self.assertFalse(evaluate_pathway(rule, {"K00001", "K00003"}, 0.7, 0.6)["called"])
+
+    def test_absent_reaction_counts_its_smallest_alternative(self):
+        rule = PathwayRule("example", {"1": parse_expression("K00001"),
+                                      "2": parse_expression("(K00002+K00003),K00004")}, (("1", "2"),), None)
+        result = evaluate_pathway(rule, {"K00001"})
+        self.assertAlmostEqual(result["ko_coverage"], 1/2)
+        self.assertEqual(result["missing_features"], "K00002;K00003;K00004")
+
+    def test_finding_a_subunit_never_lowers_coverage(self):
+        rule = PathwayRule("example", {"1": parse_expression("K00001"), "2": parse_expression("K00002"),
+                                      "3": parse_expression("K00003"),
+                                      "4": parse_expression("K00011+K00012+K00013+K00014")},
+                           (("1", "2", "3", "4"),), None)
+        before = evaluate_pathway(rule, {"K00001", "K00002", "K00003"})
+        after = evaluate_pathway(rule, {"K00001", "K00002", "K00003", "K00011"})
+        self.assertAlmostEqual(before["ko_coverage"], 3/7)
+        self.assertAlmostEqual(after["ko_coverage"], 4/7)
+
+    def test_coverage_is_monotonic_when_evidence_does_not_pick_a_new_alternative(self):
+        # Coverage may drop only when a KO is the first evidence for an OR
+        # group (choosing its alternative); every other added KO is monotonic.
+        import random
+        generator = random.Random(7)
+        kos = [f"K{i:05d}" for i in range(1, 9)]
+
+        def definition(depth):
+            if depth == 0 or generator.random() < 0.4:
+                return generator.choice(kos)
+            separator = generator.choice("+,")
+            return "(" + separator.join(definition(depth - 1) for _ in range(generator.randint(2, 3))) + ")"
+
+        def selects_new_alternative(expression, features, ko):
+            if expression.kind == "token":
+                return False
+            tokens = expression_tokens(expression)
+            if expression.kind == "or" and ko in tokens and not tokens & features:
+                return True
+            return any(selects_new_alternative(child, features, ko) for child in expression.children)
+
+        checked = 0
+        for case in range(600):
+            reactions = {str(i): parse_expression(definition(2)) for i in range(1, 5)}
+            routes = (("1", "2", "3"), ("1", "4"))
+            rule = PathwayRule("example", reactions, routes, None)
+            features = set(generator.sample(kos, generator.randint(0, 6)))
+            extra = generator.choice(kos)
+            if any(selects_new_alternative(expression, features, extra)
+                   for expression in reactions.values()):
+                continue
+            checked += 1
+            before = evaluate_pathway(rule, features)
+            after = evaluate_pathway(rule, features | {extra})
+            with self.subTest(case=case):
+                self.assertLessEqual(before["called"], after["called"])
+                if not after["called"]:
+                    # Uncalled pathways report their highest KO coverage. A newly
+                    # called one may report a passing route with lower coverage.
+                    self.assertLessEqual(before["ko_coverage"], after["ko_coverage"])
+        self.assertGreater(checked, 300)
+
+    def test_evidenced_reaction_is_scored_on_its_evidenced_alternative(self):
+        rule = PathwayRule("example", {"1": parse_expression("K00001"),
+                                      "2": parse_expression("K00148,(K03396+K00121+K01070)")},
+                           (("1", "2"),), None)
+        result = evaluate_pathway(rule, {"K00001", "K00121"})
+        self.assertAlmostEqual(result["ko_coverage"], 2/4)
+        self.assertEqual(result["missing_features"], "K01070;K03396")
+        self.assertAlmostEqual(evaluate_pathway(rule, {"K00001"})["ko_coverage"], 1/2)
+        self.assertEqual(evaluate_pathway(rule, {"K00001"})["missing_features"], "K00121;K00148;K01070;K03396")
+
+    def test_first_evidence_for_a_larger_alternative_can_lower_coverage(self):
+        # Deliberate: K00011 shows the genome uses the five-subunit complex.
+        rule = PathwayRule("example", {"1": parse_expression("K00001"),
+                                      "2": parse_expression("(K00011+K00012+K00013+K00014+K00015),K00016")},
+                           (("1", "2"),), None)
+        self.assertAlmostEqual(evaluate_pathway(rule, {"K00001"})["ko_coverage"], 1/2)
+        self.assertAlmostEqual(evaluate_pathway(rule, {"K00001", "K00011"})["ko_coverage"], 2/6)
+
+    def test_absent_or_group_inside_and_stays_missing(self):
+        # Glycine cleavage-style reaction: H + (P pair, P) + T + L, with no P.
+        rule = PathwayRule("example", {"1": parse_expression("K02437+(K00282+K00283,K00281)+K00605+K00382")},
+                           (("1",),), None)
+        result = evaluate_pathway(rule, {"K02437", "K00605", "K00382"})
+        self.assertAlmostEqual(result["reaction_coverage"], 1)
+        self.assertAlmostEqual(result["ko_coverage"], 3/4)
+        self.assertEqual(result["ko_coverage_route"], "1")
+        self.assertEqual(result["missing_features"], "K00281;K00282;K00283")
+        self.assertTrue(result["called"])
+        self.assertEqual(annoguild.evaluate_pathway(rule, {"K02437", "K00605", "K00382"})["ko_coverage"], 0)
 
     def test_repeated_kos_count_per_reaction(self):
         rule = PathwayRule("example", {"1": parse_expression("K00001+K00002"),
@@ -91,16 +210,41 @@ class TestEvaluator(unittest.TestCase):
         self.assertFalse(signature_present(expression, {"K00001"}))
         self.assertTrue(signature_present(expression, {"K00001", "K00003"}))
 
-    def test_legacy_independent_route_maxima_are_preserved(self):
+    def test_both_coverages_come_from_one_route(self):
+        # Route 1+2+3+4 has every reaction but a 1/5 complex (KO coverage 4/8);
+        # route 6+7+8 has full KO support for one of three reactions. AnnoGuild
+        # combined the first route's reaction coverage with the second's KOs.
+        rule = PathwayRule("example", {"1": parse_expression("K00001"), "2": parse_expression("K00002"),
+                                      "3": parse_expression("K00003"),
+                                      "4": parse_expression("K00041+K00042+K00043+K00044+K00045"),
+                                      "6": parse_expression("K00006"), "7": parse_expression("K00007"),
+                                      "8": parse_expression("K00008")},
+                           (("1", "2", "3", "4"), ("6", "7", "8")), None)
+        features = {"K00001", "K00002", "K00003", "K00041", "K00006"}
+        self.assertTrue(annoguild.evaluate_pathway(rule, features)["called"])
+        result = evaluate_pathway(rule, features)
+        self.assertFalse(result["called"])
+        self.assertEqual((result["reaction_coverage"], result["ko_coverage"]), (1, 0.5))
+        self.assertEqual(result["ko_coverage_route"], "1+2+3+4")
+
+    def test_passing_route_is_reported(self):
         rule = PathwayRule("example", {"1": parse_expression("K00001+K00002+K00003"),
                                       "2": parse_expression("K00004+K00005+K00006"),
                                       "3": parse_expression("K00007"),
                                       "4": parse_expression("K00008")}, (("1", "2"), ("3", "4")), None)
-        result = evaluate_pathway(rule, {"K00001", "K00004", "K00007"})
+        result = evaluate_pathway(rule, {"K00001", "K00004", "K00007", "K00008"})
         self.assertTrue(result["called"])
-        self.assertEqual(result["reaction_coverage"], 1)
-        self.assertEqual(result["ko_coverage"], 1)
+        self.assertEqual((result["reaction_coverage"], result["ko_coverage"]), (1, 1))
         self.assertEqual(result["ko_coverage_route"], "3+4")
+        self.assertFalse(evaluate_pathway(rule, {"K00001", "K00004", "K00007"})["called"])
+
+    def test_passing_route_with_highest_ko_coverage_is_reported(self):
+        rule = PathwayRule("example", {"1": parse_expression("K00001"),
+                                      "2": parse_expression("K00002+K00003+K00004"),
+                                      "3": parse_expression("K00005")}, (("1", "2"), ("3",)), None)
+        result = evaluate_pathway(rule, {"K00001", "K00002", "K00003", "K00005"})
+        self.assertTrue(result["called"])
+        self.assertEqual(result["ko_coverage_route"], "3")
 
 
 class TestClassifier(unittest.TestCase):

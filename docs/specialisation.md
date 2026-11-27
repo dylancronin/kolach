@@ -96,8 +96,8 @@ One representation serves three different scoring policies:
 
 | Context | Tokens | Interpretation |
 |---|---|---|
-| Reaction | KOs/refined IDs | Any evidence makes a reaction partially present; missing AND subunits affect KO coverage |
-| Pathway | Reaction numbers | Each alternative route receives reaction coverage |
+| Reaction | KOs/refined IDs | Any evidence makes a reaction partially present; missing AND members (KOs or groups) count against KO coverage |
+| Pathway | Reaction numbers | Each alternative route receives its own reaction and KO coverage |
 | Signature | KOs/refined IDs | Strict AND/OR requirements |
 
 Rules are parsed once per run. Invalid syntax, duplicate IDs, and missing
@@ -114,9 +114,25 @@ Feed `{K00001, K00003}` into the three example reactions:
 | 2 | K00003 | K00003 | True |
 | 3 | K00004 | None | False |
 
-Reaction coverage is `2/3 = 0.6667`. KO coverage is also `2/3`: it counts two
-observed KOs out of the three required KOs in reactions having some evidence.
-The entirely absent reaction 3 is excluded from the KO denominator.
+Reaction coverage is `2/3 = 0.6667`. KO coverage is `2/4 = 0.5`: two observed
+KOs out of the four required by the whole route. The entirely absent reaction 3
+stays in the denominator.
+When a reaction has alternatives, KO coverage uses the combination of
+alternatives across the route that gives the highest fraction, with one limit:
+an OR group with evidence is scored only on its alternatives that have
+evidence, because the genome most likely uses that enzyme. For
+`K00148,(K03396+K00121+K01070)` with only K00121 found, the reaction counts
+1/3 and reports K03396 and K01070 missing; the absent single-KO K00148 is not a
+candidate. A wholly absent reaction or OR group counts its smallest
+alternative (none of its KOs score, so the smallest keeps the route fraction
+highest) and reports all of its KOs as missing.
+
+Within a route, finding a gene lowers KO coverage only when it is the first
+evidence for an alternative larger than the one previously counted. For
+`(K00011+K00012+K00013+K00014+K00015),K00016`, finding K00011 replaces 0/1 with
+1/5: the genome now appears to use the complex and lacks most of it. Outside
+that case a route's KO coverage, and the call, can only rise. The reported
+values can still drop when the reported route changes (below).
 
 Default requirements are 0.7 reaction coverage and 0.6 KO coverage, so the call
 is **False**. Run the included small example with the Python API:
@@ -135,22 +151,43 @@ genome	example_degradation-all
 SMALL	False
 ```
 
-With `reaction_threshold=0.66` the call becomes True. This demonstrates a
-threshold change; it is not a recommendation to alter the scientific method.
+With `reaction_threshold=0.66` and `ko_threshold=0.5` the call becomes True.
+This demonstrates a threshold change; it is not a recommendation to alter the
+scientific method.
 
-Legacy choices deliberately preserved:
+A pathway is called when one route reaches both thresholds (and the signature,
+if any, is present). The reported `reaction_coverage`, `ko_coverage` and
+`ko_coverage_route` all describe the same route: the passing route with the
+highest KO coverage, then reaction coverage, or, when none passes, the route
+ranked the same way. Ties keep definition order. Because the reported route can
+change when a gene is found, the reported coverages can drop. For example, an
+uncalled pathway reports a failing route with KO coverage 0.9; a new gene makes
+another route pass at 0.75, and that passing route is reported instead.
+
+Legacy choices preserved:
 
 - A multi-subunit reaction is partially present when any subunit is found.
-- Entirely absent OR alternatives are excluded from KO-coverage candidates.
 - Repeated KOs in different reactions count separately.
-- Reaction and KO coverage use independent maxima over alternative routes. They
-  may come from different routes; the report explicitly labels `ko_coverage_route`.
 - A required signature must pass regardless of coverage.
 
-The `missing_features` report lists missing KOs in the selected KO-coverage
-route. For an entirely absent reaction it lists all alternative candidates,
-without adding them to the denominator. With no observed route it lists all
-pathway candidates. A failed pathway that needs a refined feature is labelled
+AnnoGuild choices corrected (AnnoGuild's scorer is frozen in
+`tests/reference/annoguild_evaluate_6ced9d6.py`):
+
+- AnnoGuild left wholly absent reactions out of the KO denominator. A single
+  complete reaction gave KO coverage 1.0, and finding one subunit of a missing
+  reaction added the whole complex to the denominator at once. AnnoGuild's
+  rule of scoring an evidenced reaction on its evidenced alternatives is kept.
+- In AnnoGuild, an AND containing an OR group with no evidence, such as
+  `K02437+(K00282+K00283,K00281)+K00605+K00382` without gcvP, produced no
+  candidates and set the route's KO coverage to 0. The group now counts as one
+  missing slot.
+- AnnoGuild took reaction coverage and KO coverage as independent maxima over
+  routes, so a pathway could pass by combining two routes that each failed.
+
+The `missing_features` report lists missing KOs in the reported route. For an
+entirely absent reaction or OR group it lists all alternative candidates, not
+only the one counted. With no evidence for the pathway it lists all pathway
+candidates. A failed pathway that needs a refined feature is labelled
 `unresolved_refinement` when a protein whose accepted KO is that feature's gate
 KO got no GraftM decision (unresolved or no hit, and not refined by another
 package), or when no marker table exists; otherwise it is `not_detected`.
@@ -384,7 +421,8 @@ Other options: `genome_column=` for a table with a genome column,
 [CHANGELOG.md](../CHANGELOG.md) records the classifier corrections (comma,
 methylotrophic naming, methanotrophy exclusion, `ko_fdh` name, signature node
 collisions, explicit Boolean parsing) and the GraftM corrections above. No
-pathway thresholds, guild priorities, denominators or route policies changed.
+pathway thresholds or guild priorities changed; the KO-coverage denominator
+and route policy were corrected (section 4).
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -v
@@ -393,6 +431,9 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 The pathway tests cover 27 profiles across 55 original pathways (1,485 Boolean
 comparisons) captured from AnnoGuild; `scripts/verify_annoguild_parity.py`
 re-checks them against a pinned AnnoGuild checkout with its real libraries.
+The frozen AnnoGuild scorer reproduces all of them. Kolach's corrected coverage
+changes 12 calls, all from called to not called, which the tests pin in
+`CORRECTED_CALLS`.
 
 The offline workflow test runs the real Snakemake DAG with stand-in `run_dbcan`
 and `graftM` executables:

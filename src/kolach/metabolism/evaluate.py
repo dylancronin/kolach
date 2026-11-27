@@ -2,7 +2,11 @@
 
 There are three distinct uses of the same grammar: KO combinations inside
 reactions, numbered reactions inside pathways, and strict signature requirements.
-Keeping those scoring policies separate preserves AnnoGuild's original results.
+Coverage departs from AnnoGuild in three documented ways (docs/specialisation.md):
+absent reactions stay in the KO denominator, an AND containing an absent OR group
+keeps that slot as missing, and both coverages come from the same route. As in
+AnnoGuild, a reaction with evidence is scored only on its alternatives that have
+evidence.
 """
 
 from dataclasses import dataclass
@@ -84,22 +88,42 @@ def signature_present(expression: Expression, features: set[str]) -> bool:
     return all(calls) if expression.kind == "and" else any(calls)
 
 
-def reaction_options(expression: Expression, features: set[str]) -> list[tuple[str, ...]]:
-    """Return alternative KO requirements eligible for legacy coverage scoring.
+def reaction_counts(expression: Expression, features: set[str]) -> dict[tuple[int, int], tuple[str, ...]]:
+    """Map each distinct (found, required) count over a reaction's alternatives to its KOs.
 
-    Missing AND subunits remain in the denominator. Entirely absent OR alternatives
-    are skipped. A reaction is partially present if *any* of its KOs is present;
-    strict AND is used only for signatures, not this legacy presence check.
+    An OR group with evidence offers only its alternatives that have evidence:
+    the genome is scored on the enzyme it appears to use. An OR group with no
+    evidence offers all of them and is reported as all of its KOs. A missing AND
+    member (a single KO or a group) always stays in the denominator. The first
+    alternative in definition order represents each count.
     """
     if expression.kind == "token":
-        return [(expression.token,)]
+        return {(int(expression.token in features), 1): (expression.token,)}
     if expression.kind == "or":
-        return [option for child in expression.children
-                if expression_tokens(child) & features
-                for option in reaction_options(child, features)]
-    return [sum(combination, ()) for combination in product(
-        *(reaction_options(child, features) for child in expression.children)
-    )]
+        tokens = expression_tokens(expression)
+        evidenced = [child for child in expression.children
+                     if expression_tokens(child) & features]
+        merged = {}
+        for child in evidenced or expression.children:
+            for key, kos in reaction_counts(child, features).items():
+                merged.setdefault(key, kos)
+        if not evidenced:
+            return {key: tuple(sorted(tokens)) for key in merged}
+        return merged
+    children = [reaction_counts(child, features) for child in expression.children]
+    combined = {(0, 0): ()}
+    for counts in children:
+        combined = _add_counts(combined, counts)
+    return combined
+
+
+def _add_counts(left: dict, right: dict) -> dict:
+    """All sums of one (found, required) count from each side, keeping the first KOs."""
+    result = {}
+    for (found, total), kos in left.items():
+        for (more_found, more_total), more_kos in right.items():
+            result.setdefault((found + more_found, total + more_total), kos + more_kos)
+    return result
 
 
 def pathway_routes(expression: Expression) -> list[tuple[str, ...]]:
@@ -172,56 +196,48 @@ def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
 
 def evaluate_pathway(rule: PathwayRule, features: set[str],
                      reaction_threshold=0.7, ko_threshold=0.6) -> dict:
-    """Score one genome/pathway using AnnoGuild's two independent maxima.
+    """Score one genome/pathway on its best route.
 
-    A completely absent reaction contributes zero to reaction coverage, but its
-    KOs are excluded from KO coverage. Repeated KOs in different reactions count
-    separately. Keep these unusual legacy choices explicit rather than silently
-    changing the scientific method during a refactor.
+    Each route gets a reaction coverage (reactions with any KO / reactions) and a
+    KO coverage (found / required KOs over *all* its reactions, choosing the
+    alternatives with the highest ratio). A route passes when both reach their
+    thresholds. The reported route is the passing route with the highest KO then
+    reaction coverage (else the same ranking over all routes; ties keep definition
+    order), and both coverages describe that route. A wholly absent reaction
+    scores 0 on every alternative, so the ratio maximisation counts its smallest.
+    Repeated KOs in different reactions count separately (AnnoGuild behaviour).
     """
-    reaction_coverage = 0.0
-    best_ko_coverage = 0.0
-    best_required = ()
-    best_route = ()
+    best_key = None
     for route in rule.routes:
         observed = [bool(expression_tokens(rule.reactions[r]) & features) for r in route]
-        reaction_coverage = max(reaction_coverage, sum(observed) / len(route))
-        # Dynamic programming stores only distinct (found,total) counts, avoiding
-        # enumerating every combination of enzyme alternatives across reactions.
+        route_reaction_coverage = sum(observed) / len(route)
+        # Keep only distinct (found, required) totals rather than enumerating
+        # every combination of enzyme alternatives across reactions.
         counts = {(0, 0): ()}
-        for reaction, present in zip(route, observed):
-            options = reaction_options(rule.reactions[reaction], features) if present else [()]
-            updated = {}
-            for (found, total), required in counts.items():
-                for option in options:
-                    key = (found + sum(ko in features for ko in option), total + len(option))
-                    updated.setdefault(key, required + option)
-            counts = updated
-        for (found, total), required in counts.items():
-            coverage = found / total if total else 0.0
-            if coverage > best_ko_coverage:
-                best_ko_coverage, best_required, best_route = coverage, required, route
+        for reaction in route:
+            counts = _add_counts(counts, reaction_counts(rule.reactions[reaction], features))
+        (found, total), route_required = max(
+            counts.items(), key=lambda item: (item[0][0] / item[0][1], item[0][0]))
+        route_ko_coverage = found / total
+        passes = (route_reaction_coverage > 0 and route_reaction_coverage >= reaction_threshold
+                  and route_ko_coverage >= ko_threshold)
+        key = (passes, route_ko_coverage, route_reaction_coverage)
+        if best_key is None or key > best_key:
+            best_key, best_route, best_required = key, route, route_required
+    route_passes, ko_coverage, reaction_coverage = best_key
 
     signature_ok = rule.signature is None or signature_present(rule.signature, features)
-    required = set(best_required)
-    # Include all alternatives for entirely missing reactions in the selected
-    # route. These are explanatory candidates, not additional KO denominators.
-    for reaction in best_route:
-        tokens = expression_tokens(rule.reactions[reaction])
-        if not tokens & features:
-            required.update(tokens)
-    if not best_route:
-        required = set().union(*(expression_tokens(e) for e in rule.reactions.values()))
     all_required = set().union(*(expression_tokens(e) for e in rule.reactions.values()))
+    # With no evidence at all, every candidate in the pathway is reported missing.
+    required = set(best_required) if reaction_coverage else all_required
     signature_required = expression_tokens(rule.signature) if rule.signature else set()
-    called = (signature_ok and reaction_coverage > 0
-              and reaction_coverage >= reaction_threshold and best_ko_coverage >= ko_threshold)
+    called = signature_ok and route_passes
     # Additional reports never change the Boolean product or specialization schema.
     return {
         "pathway": rule.pathway_id,
         "called": called,
         "reaction_coverage": reaction_coverage,
-        "ko_coverage": best_ko_coverage,
+        "ko_coverage": ko_coverage,
         "signature_present": signature_ok,
         "ko_coverage_route": "+".join(best_route),
         "supporting_features": ";".join(sorted(all_required & features)),
