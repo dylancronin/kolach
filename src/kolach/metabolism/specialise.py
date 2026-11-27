@@ -329,7 +329,7 @@ def _marker_summary(markers: pl.DataFrame, genomes: dict) -> tuple[dict, dict]:
 
     decided = rows.filter(pl.col("status").is_in(("refined", "superseded", "excluded")))["gene_id"]
     undecided = counted.filter(pl.col("status").is_in(("unresolved", "not_placed")) & (pl.col("gate_ko") != "")
-                               & (pl.col("gate_source") == "accepted") & ~pl.col("gene_id").is_in(decided))
+                               & (pl.col("gate_source") == "accepted") & ~pl.col("gene_id").is_in(decided.implode()))
     for genome_name, ko in undecided.select("genome", "gate_ko").iter_rows():
         unrefined[genome_name].add(ko)
     return counts, unrefined
