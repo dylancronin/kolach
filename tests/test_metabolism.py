@@ -623,6 +623,7 @@ class TestSpecialisationWorkflow(unittest.TestCase):
         """Real Snakemake DAG: KOfam table + dbCAN + GraftM stand-ins -> guilds."""
         from tests.test_dbcan import native_fixture
         from tests.test_graftm import fake_packages, install_fake_tools
+        from tests.test_kegg_modules import SIGNATURE, module_record, write_fixture_cache
         from kolach.methods import dbcan
         import os
         with tempfile.TemporaryDirectory() as directory:
@@ -655,6 +656,9 @@ else:
             (database / "dbcan" / "fam-substrate-mapping.tsv").write_text(
                 "Family\tSubstrate_curated\tEC_Number\nGH13\tstarch\t3.2.1.1\n")
             fake_packages(database / "graftm")
+            module_records = {"M00001": module_record("K10944"),
+                              "M00002": module_record("M00001", module_class=SIGNATURE)}
+            write_fixture_cache(database, module_records)
             (database / "graftm" / "manifest.json").write_text(json.dumps({"bundle_version": "test"}))
             (database / "graftm" / ".download_complete").touch()
             (database / "kofam").mkdir()
@@ -695,11 +699,36 @@ else:
             self.assertEqual(metadata["genome_id"], "001")
             self.assertEqual(metadata["graftm_bundle"], {"bundle_version": "test"})
             self.assertTrue((out / "kolach_cazy_substrates.tsv").is_file())
+            modules = out / "kolach_kegg_modules.tsv"
+            matrix = out / "kolach_kegg_module_matrix.tsv"
+            with modules.open(newline="") as handle:
+                rows = list(csv.DictReader(handle, delimiter="\t"))
+            self.assertEqual([(row["module_id"], row["called"]) for row in rows], [("M00001", "True")])
+            self.assertFalse(matrix.exists())
             stamp = (out / "kolach_specialisations.tsv").stat().st_mtime_ns
             run()
             self.assertEqual((out / "kolach_specialisations.tsv").stat().st_mtime_ns, stamp)
+            run(["-U", "-W"])
+            self.assertEqual(matrix.read_text(), "genome\tM00001\tM00002\n001\tTrue\tTrue\n")
+
+            rerun = work / "standalone"
+            result = subprocess.run(
+                [sys.executable, "-m", "kolach.cli", "specialise", "-a", str(out), "-o", str(rerun), "-s", "-w"],
+                env=env, cwd=work, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for name in (modules.name, matrix.name, "kolach_product_refined.tsv", "kolach_specialisations.tsv",
+                         "kolach_metabolic_pathways.tsv", "kolach_specialisation_assessment.tsv", "kolach_cazy_substrates.tsv"):
+                self.assertEqual((out / name).read_bytes(), (rerun / name).read_bytes(), name)
+
+            module_records["M00001"] = module_record("K00001")
+            write_fixture_cache(database, module_records)
+            run(["-U", "-W"])
+            self.assertEqual(matrix.read_text(), "genome\tM00001\tM00002\n001\tFalse\tFalse\n")
             run(["--genome-id", "002"])  # Changed grouping regenerates the reports.
             self.assertEqual(list(read_product(out / "kolach_product_refined.tsv")[1]), ["002"])
+            self.assertFalse(matrix.exists())
+            self.assertNotIn("M00002", modules.read_text())
 
 
 if __name__ == "__main__":

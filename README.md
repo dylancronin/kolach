@@ -13,8 +13,9 @@ Genome-level metabolic specialisation is available with
 `kolach annotate --add-specialisations`. It evaluates AnnoGuild's EMERGE pathway
 rules and guild priorities on Kolach's KOs, refines shared KOs (pmoA/amoA,
 dsrA/rdsrA, ...) with lineage-aware GraftM placement, and calls CAZy substrates
-from dbCAN using DRAM2's current rules. Download `dbcan` and `graftm` databases
-first. See the [walkthrough](docs/specialisation.md) and
+from dbCAN using DRAM2's current rules. It also reports KEGG module completeness
+from the module cache fetched by `kolach download`. Download `dbcan` and `graftm`
+databases first. See the [walkthrough](docs/specialisation.md) and
 [update history](CHANGELOG.md).
 
 `kolach` provides unified workflows to download databases and assign KO identifiers to protein sequences using three complementary methods:
@@ -125,7 +126,7 @@ When `--protein-fasta` is given, gene IDs (the first token of each header) must 
 
 ### 4. Running on Slurm
 
-`annotate` and `download` can run as one small controller job that submits each heavy step as its own Slurm job, so the tools (or the downloads) run at the same time. Each of these is a separate job: `predict_genes` (when `--genome-fasta` is used), kofam, eggnog, deepkoala, dbcan, graftm, and each database download. Integration, pathways, specialisation and the KEGG hierarchy download are light, so they run inside the controller.
+`annotate` and `download` can run as one small controller job that submits heavy steps as separate Slurm jobs. These include `predict_genes` (when `--genome-fasta` is used), kofam, eggnog, deepkoala, dbcan, graftm, and the associated database downloads. Integration, pathways, specialisation, and the KEGG hierarchy and module downloads run inside the controller.
 
 ```bash
 #!/bin/bash
@@ -173,9 +174,10 @@ kolach compare \
     --annotation-table kolach_output/kolach_annotations.tsv \
     --gene-genome-map gene_genome_map.tsv \
     --groups groups.tsv \
-    --features ko pathway cazy specialisation \
+    --features ko pathway cazy specialisation module \
     --database-dir /path/to/databases \
     --metabolic-pathways-table kolach_output/kolach_metabolic_pathways.tsv \
+    --modules-table kolach_output/kolach_kegg_modules.tsv \
     --output-dir kolach_compare
 ```
 
@@ -188,6 +190,7 @@ Inputs:
   - `pathway`: KEGG pathway maps (`[PATH:...]` entries of `ko00001.json`; BRITE groups are not counted). A genome has a pathway if at least one of its KOs is in it, so this shows which pathways a group has any genes for, not which ones are complete. Needs `--database-dir`; `ko00001.json` is downloaded there if missing.
   - `cazy`: dbCAN HMM families and subfamilies in `dbcan_id` (needs an annotation run with dbCAN).
   - `specialisation`: pathways with `called = True` in `kolach_metabolic_pathways.tsv` from `annotate --add-specialisations` or `specialise`.
+  - `module`: KEGG modules with `called = True` in `--modules-table`. Supply one explicit call per module for every annotation genome, with the same module inventory across genomes.
 - `--qlambda`: maximum lambda for q-value estimation, in [0.05, 1) (see below).
 
 For each feature type, kolach writes to `--output-dir`:

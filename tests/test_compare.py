@@ -1,6 +1,7 @@
 """Tests for kolach.compare (functional enrichment across groups of genomes)."""
 import contextlib
 import csv
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -184,7 +185,7 @@ class TestInputs(unittest.TestCase):
             read_genome_features(write_tsv(self.tmp / "t.tsv", ["gene_id", "genome", "accepted_ko"],
                                            [["g1", "A", "K00001"], ["g1", "A", "-"]]))
         with self.assertRaisesRegex(ValueError, "Unknown feature"):
-            read_genome_features(self.table, ("module",))
+            read_genome_features(self.table, ("unknown",))
 
     def test_specialisation_features(self):
         pathways = write_tsv(self.tmp / "pathways.tsv", ["genome", "pathway", "called"], [
@@ -196,6 +197,32 @@ class TestInputs(unittest.TestCase):
         partial = write_tsv(self.tmp / "partial.tsv", ["genome", "pathway", "called"], [["A1", "p1", "True"]])
         with self.assertRaisesRegex(ValueError, "no rows"):
             read_genome_features(self.table, ("specialisation",), metabolic_pathways=partial)
+
+    def test_module_presence_requires_assessments_and_keeps_false_genomes(self):
+        columns = ["genome", "module_id", "module_name", "called"]
+        rows = [[genome, "M00001", "Glycolysis", "True" if genome.startswith("A") else "False"]
+                for genome in ("A1", "A2", "B1", "B2", "C1")]
+        modules = write_tsv(self.tmp / "modules.tsv", columns, rows + [["other", "M00002", "ignored", "invalid"]])
+        features = read_genome_features(self.table, ("module", "ko"), modules_table=modules)
+        self.assertEqual(features["module"], {
+            "A1": {"M00001": "Glycolysis"}, "A2": {"M00001": "Glycolysis"}, "B1": {}, "B2": {}, "C1": {},
+        })
+        self.assertIn("K00844", features["ko"]["A1"])
+        write_tsv(modules, columns, rows[:-1])
+        with self.assertRaisesRegex(ValueError, "1 genome.*no rows.*C1"):
+            read_genome_features(self.table, ("module",), modules_table=modules)
+        for invalid in ("invalid", "", "None", "nan"):
+            write_tsv(modules, columns, [*rows[:-1], ["C1", "M00001", "Glycolysis", invalid]])
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Expected a Boolean"):
+                read_genome_features(self.table, ("module",), modules_table=modules)
+        write_tsv(modules, columns, [*rows, ["A1", "M00002", "Signature", "True"]])
+        with self.assertRaisesRegex(ValueError, "A2.*no assessment.*M00002"):
+            read_genome_features(self.table, ("module",), modules_table=modules)
+        write_tsv(modules, columns, [*rows, ["A1", "M00001", "Glycolysis", "False"]])
+        with self.assertRaisesRegex(ValueError, "Duplicate assessment.*A1.*M00001"):
+            read_genome_features(self.table, ("module",), modules_table=modules)
+        with self.assertRaisesRegex(ValueError, "needs a kolach_kegg_modules.tsv"):
+            read_genome_features(self.table, ("module",))
 
     def test_assign_groups(self):
         genomes = ["A1", "A2", "B1", "B2", "C1"]
@@ -279,6 +306,33 @@ class TestCompareCommand(unittest.TestCase):
         self.assertEqual(metadata["features"]["ko"]["features"], len(rows))
         self.assertIn("sha256", metadata["inputs"]["annotations"])
 
+    def test_module_comparison_end_to_end(self):
+        columns = ["genome", "module_id", "module_name", "called"]
+        rows = []
+        for index in range(20):
+            genome = f"G{index}"
+            rows.extend([[genome, "M00001", "Glycolysis", index < 10],
+                         [genome, "M00002", "Citrate cycle", 10 <= index < 15],
+                         [genome, "M00003", "Gluconeogenesis", index % 5 == 0]])
+        table = write_tsv(self.tmp / "modules.tsv", columns, rows)
+        output = self.tmp / "out"
+        code, err = self.run_cli("compare", "-a", str(self.table), "-g", str(self.groups),
+                                 "-o", str(output), "-f", "module", "ko", "-M", str(table))
+        self.assertEqual(code, 0, err)
+        occurrence = {row["feature"]: row for row in read_tsv(output / "kolach_compare_module_occurrence.tsv")}
+        row = occurrence["M00001"]
+        self.assertEqual([row[key] for key in ("description", "associated_groups", "p_x", "N_x", "p_y", "N_y")],
+                         ["Glycolysis", "x", "1.0", "10", "0.0", "10"])
+        enrichment = read_tsv(output / "kolach_compare_module_enrichment.tsv")
+        self.assertEqual(enrichment[0]["feature"], "M00001")
+        self.assertAlmostEqual(float(enrichment[0]["enrichment_score"]), 20)
+        self.assertLess(float(enrichment[0]["unadjusted_p_value"]), 0.001)
+        self.assertTrue((output / "kolach_compare_ko_enrichment.tsv").is_file())
+        metadata = json.loads((output / "kolach_compare_metadata.json").read_text())
+        self.assertEqual(metadata["inputs"]["kegg_modules"],
+                         {"path": str(table), "sha256": hashlib.sha256(table.read_bytes()).hexdigest()})
+        self.assertEqual(metadata["features"]["module"]["features"], 3)
+
     def test_include_ungrouped_cli(self):
         groups = write_tsv(self.tmp / "partial_groups.tsv", ["item", "group"],
                            [[f"G{i}", "x"] for i in range(5)])
@@ -327,6 +381,9 @@ class TestCompareCommand(unittest.TestCase):
         self.assertIn("--database-dir", err)
         code, err = self.run_cli(*base, "--features", "specialisation")
         self.assertIn("--metabolic-pathways-table", err)
+        code, err = self.run_cli(*base, "--features", "module")
+        self.assertEqual(code, 2)
+        self.assertIn("--modules-table", err)
         code, err = self.run_cli(*base, "--qlambda", "0.01")
         self.assertEqual(code, 2)
         code, err = self.run_cli(*base, "--features", "cazy")
