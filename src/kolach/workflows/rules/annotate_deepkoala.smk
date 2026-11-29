@@ -1,13 +1,21 @@
 import argparse
+from kolach.manifest import deepkoala_release
 from kolach.methods.deepkoala import annotate as annotate_deepkoala
+
+
+def deepkoala_models(wildcards):
+    release = deepkoala_release(DEEPKOALA_DIR, config.get("deepkoala_release", "latest"))
+    return [f"{DEEPKOALA_DIR}/{release}/manifest.json"] if release else []
 
 rule annotate_deepkoala:
     input:
         fasta=PROTEIN_FASTA,
-        models=[] if config.get("deepkoala_release", "latest") == "latest"
-               else f"{DEEPKOALA_DIR}/{config.get('deepkoala_release')}/manifest.json"
+        # "latest" is the newest local release, as deepkoala.annotate resolves it, so
+        # downloading a newer release reruns DeepKOALA (and kolach_run.json names
+        # the release that produced the table).
+        models=deepkoala_models
     output:
-        tsv=f"{OUTDIR}/deepkoala_annotations.tsv"
+        tsv=f"{RUN_DIR}/deepkoala_annotations.tsv"
     threads:
         int(config.get("threads", 1))
     resources:

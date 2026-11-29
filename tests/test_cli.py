@@ -14,6 +14,24 @@ from unittest import mock
 from kolach import cli
 
 
+_MANIFEST_PATCHES = []
+
+
+def setUpModule():
+    # annotate removes and writes kolach_run.json in --output-dir (default
+    # ./kolach_output); tests that mock the workflow must not touch the cwd.
+    # TestMultiGenomeAnnotate restores the real functions for its manifest test.
+    for name in ("remove_run_manifest", "write_run_manifest"):
+        patcher = mock.patch.object(cli, name)
+        patcher.start()
+        _MANIFEST_PATCHES.append(patcher)
+
+
+def tearDownModule():
+    for patcher in _MANIFEST_PATCHES:
+        patcher.stop()
+
+
 def parse(*argv):
     return cli.build_parser().parse_args(list(argv))
 
@@ -55,7 +73,7 @@ class TestParser(unittest.TestCase):
             "annotate", "--protein-fasta", "p.faa", "--genome-fasta", "g.fna", "--database-dir", "db",
         )
         args = parse("annotate", "--genome-fasta", "g.fna", "--database-dir", "db")
-        self.assertEqual(args.genome_fasta, "g.fna")
+        self.assertEqual(args.genome_fasta, ["g.fna"])
         self.assertIsNone(args.protein_fasta)
 
     def test_every_cli_option_has_a_short_flag(self):
@@ -76,7 +94,7 @@ class TestParser(unittest.TestCase):
             "-o", "out", "-t", "8", "-C", "50", "-P", "-S", "-i", "mag1",
             "-x", "slurm", "-A", "ACCT", "-q", "cpu", "-j", "4",
         )
-        self.assertEqual(args.genome_fasta, "genome.fna")
+        self.assertEqual(args.genome_fasta, ["genome.fna"])
         self.assertEqual(args.database_dir, "db")
         self.assertEqual(args.databases, ["kofam", "eggnog"])
         self.assertEqual(args.output_dir, "out")
@@ -173,7 +191,8 @@ class TestWorkflowConfig(unittest.TestCase):
                     self.assertIn("kolach download --databases dbcan graftm", err.getvalue())
                     run.assert_not_called()
             write_fixture_cache(Path(tmp), {"M00001": module_record("K00001")})
-            cli.main([*base, "-S", "-U", "-W"])
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.main([*base, "-S", "-U", "-W"])
             config = run.call_args.args[1]
             self.assertIs(config["include_signature"], True)
             self.assertIs(config["write_matrices"], True)
@@ -224,6 +243,130 @@ class TestWorkflowConfig(unittest.TestCase):
                           "--databases", "kofam"])
         self.assertIn("contains no sequences", err.getvalue())
         run.assert_not_called()
+
+
+class TestMultiGenomeAnnotate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.bins = self.dir / "bins"
+        self.bins.mkdir()
+        (self.bins / "mag_a.faa").write_text(">g1\nMK\n>g2\nMV\n")
+        (self.bins / "mag_b.faa").write_text(">g1\nMQ\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_several_fastas_become_named_genomes(self):
+        args = parse("annotate", "-p", str(self.bins / "mag_a.faa"), str(self.bins / "mag_b.faa"),
+                     "-D", "db", "-d", "kofam", "-S")
+        config = cli.annotate_config(args)
+        self.assertEqual(config["genomes"], [{"name": "mag_a", "fasta": str(self.bins / "mag_a.faa")},
+                                             {"name": "mag_b", "fasta": str(self.bins / "mag_b.faa")}])
+        self.assertEqual(config["input_type"], "protein")
+        self.assertNotIn("protein_fasta", config)
+        self.assertNotIn("genome_id", config)
+        self.assertEqual(json.loads(json.dumps(config)), config)
+
+    def test_repeated_input_option_adds_files(self):
+        args = parse("annotate", "-p", str(self.bins / "mag_a.faa"), "-p", str(self.bins / "mag_b.faa"), "-D", "db")
+        self.assertEqual(args.protein_fasta, [str(self.bins / "mag_a.faa"), str(self.bins / "mag_b.faa")])
+
+    def test_directory_input_and_single_file_directory(self):
+        config = cli.annotate_config(parse("annotate", "-g", str(self.bins), "-D", "db", "-d", "kofam"))
+        self.assertEqual([genome["name"] for genome in config["genomes"]], ["mag_a", "mag_b"])
+        self.assertEqual(config["input_type"], "genome")
+        single = self.dir / "single"
+        single.mkdir()
+        (single / "only.fna").write_text(">c\nATG\n")
+        config = cli.annotate_config(parse("annotate", "-g", str(single), "-D", "db", "-d", "kofam", "-S"))
+        self.assertEqual(config["genome_fasta"], str(single / "only.fna"))
+        self.assertEqual(config["genome_id"], "only")
+        self.assertNotIn("genomes", config)
+
+    def run_main(self, *argv):
+        with mock.patch.object(cli, "check_annotation_dependencies"), \
+                mock.patch.object(cli, "run_workflow", return_value=0) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                cli.main(["annotate", *argv])
+                code = 0
+            except SystemExit as exit_:
+                code = exit_.code
+        return code, err.getvalue(), run
+
+    def test_genome_id_and_map_are_rejected_with_several_genomes(self):
+        for extra in (["-i", "x"], ["-G", "map.tsv"]):
+            code, err, run = self.run_main("-p", str(self.bins), "-D", "db", "-d", "kofam", "-S", *extra)
+            self.assertEqual(code, 2)
+            self.assertIn("apply to a single input FASTA", err)
+            run.assert_not_called()
+
+    def test_preflight_rejects_unusable_genome_sets(self):
+        (self.bins / "mag_a.fna").write_text(">c\nATG\n")
+        code, err, run = self.run_main("-p", str(self.bins), "-D", "db", "-d", "kofam")
+        self.assertEqual(code, 2)
+        self.assertIn("give the genome name 'mag_a'", err)
+        (self.bins / "mag_a.fna").unlink()
+        (self.bins / "mag_c.faa").write_text("")
+        code, err, run = self.run_main("-p", str(self.bins), "-D", "db", "-d", "kofam")
+        self.assertEqual(code, 1)
+        self.assertIn("mag_c.faa' contains no sequences", err)
+        (self.bins / "mag_c.faa").unlink()
+        (self.bins / "mag.faa").write_text(">a__g1\nM\n")
+        (self.bins / "mag__a.faa").write_text(">g1\nM\n")
+        code, err, run = self.run_main("-p", str(self.bins), "-D", "db", "-d", "kofam")
+        self.assertEqual(code, 1)
+        self.assertIn("both become 'mag__a__g1'", err)
+        run.assert_not_called()
+
+    def test_successful_run_writes_manifest_and_failed_run_removes_it(self):
+        from kolach import manifest as manifest_module
+
+        restore = mock.patch.multiple(cli, remove_run_manifest=manifest_module.remove_run_manifest,
+                                      write_run_manifest=manifest_module.write_run_manifest)
+        restore.start()
+        self.addCleanup(restore.stop)
+        db = self.dir / "db"
+        (db / "kofam").mkdir(parents=True)
+        (db / "kofam" / "ko_list").write_text("knum\tthreshold\n")
+        (db / "kofam" / "profiles.hmm").write_text("HMMER3/f\n")
+        (db / "kofam" / "manifest.json").write_text('{"downloads": {"ko_list.gz": {"sha256": "abc"}}}')
+        out = self.dir / "out"
+        for name in ("mag_a", "mag_b"):
+            (out / "genomes" / name).mkdir(parents=True)
+            (out / "genomes" / name / "kolach_annotations.tsv").write_text("gene_id\taccepted_ko\ng1\tK00001\n")
+        (out / "kolach_annotations.tsv").write_text("gene_id\taccepted_ko\nmag_a__g1\tK00001\n")
+        (out / "eggnog_annotations.tsv").write_text("left over from an earlier run\n")
+        code, err, run = self.run_main("-p", str(self.bins), "-D", str(db), "-d", "kofam", "-o", str(out))
+        self.assertEqual(code, 0, err)
+        manifest = json.loads((out / "kolach_run.json").read_text())
+        self.assertEqual(manifest["kolach_version"], cli.package_version())
+        self.assertEqual(manifest["input_type"], "protein")
+        self.assertEqual([item["genome"] for item in manifest["inputs"]], ["mag_a", "mag_b"])
+        import hashlib
+
+        self.assertEqual(manifest["inputs"][0]["sha256"],
+                         hashlib.sha256((self.bins / "mag_a.faa").read_bytes()).hexdigest())
+        kofam = manifest["databases"]["kofam"]
+        self.assertEqual(kofam["download_manifest"], {"downloads": {"ko_list.gz": {"sha256": "abc"}}})
+        self.assertIn("sha256", kofam["ko_list"])
+        self.assertNotIn("sha256", kofam["profiles"])  # large files: size and mtime only
+        outputs = manifest["outputs"]
+        self.assertEqual(outputs["genomes/mag_a/kolach_annotations.tsv"]["sha256"],
+                         hashlib.sha256((out / "genomes/mag_a/kolach_annotations.tsv").read_bytes()).hexdigest())
+        self.assertIn("kolach_annotations.tsv", outputs)
+        self.assertIsNone(outputs["genomes/mag_b/kofam_annotations.tsv"])  # expected but not written here
+        self.assertNotIn("eggnog_annotations.tsv", outputs)  # not produced by this run's settings
+        self.assertEqual(manifest["settings"]["databases"], ["kofam"])
+        self.assertNotIn("genomes", manifest["settings"])
+        self.assertIn("pyhmmer", manifest["tools"]["packages"])
+
+        with mock.patch.object(cli, "check_annotation_dependencies"), \
+                mock.patch.object(cli, "run_workflow", return_value=1), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["annotate", "-p", str(self.bins), "-D", str(db), "-d", "kofam", "-o", str(out)])
+        self.assertFalse((out / "kolach_run.json").exists())
 
 
 class TestDatabaseDetection(unittest.TestCase):

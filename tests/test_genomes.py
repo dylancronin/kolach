@@ -1,0 +1,105 @@
+"""Tests for kolach.genomes: input expansion, genome naming and protein combination."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from kolach import genomes
+
+
+class TestInputs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_directory_expands_to_sorted_fasta_files_only(self):
+        bins = self.dir / "bins"
+        bins.mkdir()
+        for name in ("b.faa", "a.fna.gz", "notes.txt", "c.FASTA", "._b.faa"):
+            (bins / name).write_text("")
+        (bins / "sub.faa").mkdir()  # directories are not inputs, whatever their name
+        expanded = genomes.expand_inputs([bins, self.dir / "x.faa"])
+        self.assertEqual([path.name for path in expanded], ["a.fna.gz", "b.faa", "c.FASTA", "x.faa"])
+
+    def test_directory_without_fasta_is_an_error(self):
+        (self.dir / "readme.md").write_text("")
+        with self.assertRaisesRegex(ValueError, "contains no FASTA files"):
+            genomes.expand_inputs([self.dir])
+
+    def test_missing_file_is_kept_for_the_caller_to_report(self):
+        self.assertEqual(genomes.expand_inputs(["missing.faa"]), [Path("missing.faa")])
+
+    def test_genome_names_must_be_unique_and_usable(self):
+        named = genomes.name_genomes(["bins/mag_01.fna.gz", "other/mag_02.faa"])
+        self.assertEqual([genome["name"] for genome in named], ["mag_01", "mag_02"])
+        with self.assertRaisesRegex(ValueError, "Two input FASTAs give the genome name 'mag'"):
+            genomes.name_genomes(["a/mag.faa", "b/mag.fna"])
+        for bad in ("my mag.faa", "mag{1}.faa", "...fna", 'q"x.faa'):
+            with self.assertRaisesRegex(ValueError, "cannot be used"):
+                genomes.name_genomes([bad, "ok.faa"])
+
+    def test_prefixing_collisions_are_detected(self):
+        genomes.check_combined_ids({"a": ["1", "2"], "b": ["1"]})
+        with self.assertRaisesRegex(ValueError, "both become 'a__b__c'"):
+            genomes.check_combined_ids({"a__b": ["c"], "a": ["b__c"]})
+
+
+class TestCombineGenomes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_dir(self, name, files):
+        directory = self.dir / "genomes" / name
+        directory.mkdir(parents=True)
+        for file_name, text in files.items():
+            (directory / file_name).write_text(text, newline="")
+        return directory
+
+    def test_gene_tables_are_prefixed_and_genome_tables_concatenated(self):
+        header = "gene_id\taccepted_ko\tdefinition\n"
+        a = self.run_dir("A", {"kolach_annotations.tsv": header + "g1\tK00001\tx\ng2\t-\t\n",
+                               "kolach_evidence.tsv": "gene_id\tko\ng1\tK00001\n",
+                               "kolach_specialisations.tsv": "genome\tspecialisation\nA\tnone\n"})
+        b = self.run_dir("B", {"kolach_annotations.tsv": header + '"g""1"\tK00002\ty\n',
+                               "kolach_evidence.tsv": "gene_id\tko\n",
+                               "kolach_specialisations.tsv": "genome\tspecialisation\nB\tcopiotroph\n"})
+        genomes.combine_genomes(["A", "B"], [a, b], self.dir,
+                                ["kolach_annotations.tsv", "kolach_evidence.tsv", "kolach_specialisations.tsv"])
+        self.assertEqual((self.dir / "kolach_annotations.tsv").read_text(),
+                         header + 'A__g1\tK00001\tx\nA__g2\t-\t\n"B__g""1"\tK00002\ty\n')
+        self.assertEqual((self.dir / "kolach_evidence.tsv").read_text(), "gene_id\tko\nA__g1\tK00001\n")
+        self.assertEqual((self.dir / "kolach_specialisations.tsv").read_text(),
+                         "genome\tspecialisation\nA\tnone\nB\tcopiotroph\n")
+        self.assertEqual((self.dir / genomes.GENE_MAP_FILE).read_text(),
+                         'gene_id\tgenome\tsource_gene_id\nA__g1\tA\tg1\nA__g2\tA\tg2\n"B__g""1"\tB\t"g""1"\n')
+        # Per-genome tables are left as each genome's own run wrote them.
+        self.assertEqual((a / "kolach_annotations.tsv").read_text(), header + "g1\tK00001\tx\ng2\t-\t\n")
+
+    def test_records_split_only_at_newlines_outside_quotes(self):
+        text = 'gene_id\tdefinition\ng1\tfoo\u2028bar\x0cbaz\ng2\t"two\nlines"\ng3\tlast'
+        a = self.run_dir("A", {"kolach_annotations.tsv": text})
+        b = self.run_dir("B", {"kolach_annotations.tsv": "gene_id\tdefinition\ng1\tx\n"})
+        genomes.combine_genomes(["A", "B"], [a, b], self.dir, ["kolach_annotations.tsv"])
+        self.assertEqual((self.dir / "kolach_annotations.tsv").read_bytes().decode(),
+                         'gene_id\tdefinition\nA__g1\tfoo\u2028bar\x0cbaz\nA__g2\t"two\nlines"\nA__g3\tlast\n'
+                         'B__g1\tx\n')
+        self.assertEqual((self.dir / genomes.GENE_MAP_FILE).read_text().count("\n"), 5)
+
+    def test_rejects_mismatched_columns_and_prefix_collisions(self):
+        a = self.run_dir("a__b", {"kolach_annotations.tsv": "gene_id\tko\nc\tK1\n"})
+        b = self.run_dir("a", {"kolach_annotations.tsv": "gene_id\tko\nb__c\tK1\n"})
+        with self.assertRaisesRegex(ValueError, "both become 'a__b__c'"):
+            genomes.combine_genomes(["a__b", "a"], [a, b], self.dir, ["kolach_annotations.tsv"])
+        c = self.run_dir("c", {"kolach_annotations.tsv": "gene_id\tko\tdefinition\nx\tK1\t\n"})
+        with self.assertRaisesRegex(ValueError, "different columns"):
+            genomes.combine_genomes(["a__b", "c"], [a, c], self.dir, ["kolach_annotations.tsv"])
+
+
+if __name__ == "__main__":
+    unittest.main()

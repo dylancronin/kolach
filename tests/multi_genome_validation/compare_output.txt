@@ -1,0 +1,35 @@
+{
+  "summary": {
+    "proteins": {
+      "genomes": [
+        "mag_a",
+        "mag_b",
+        "mag_c"
+      ],
+      "files_compared": 18,
+      "genes": 90
+    },
+    "genomes": {
+      "genomes": [
+        "bin1",
+        "bin2"
+      ],
+      "files_compared": 36,
+      "genes": 45,
+      "logs_not_compared": [
+        "bin1/kolach_graftm_markers.tsv.log",
+        "bin2/kolach_graftm_markers.tsv.log"
+      ],
+      "combined_genome_tables": [
+        "kolach_product_refined.tsv",
+        "kolach_specialisations.tsv",
+        "kolach_metabolic_pathways.tsv",
+        "kolach_specialisation_assessment.tsv",
+        "kolach_cazy_substrates.tsv",
+        "kolach_kegg_modules.tsv",
+        "kolach_kegg_module_matrix.tsv"
+      ]
+    }
+  },
+  "problems": []
+}

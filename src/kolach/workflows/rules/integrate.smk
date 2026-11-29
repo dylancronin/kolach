@@ -7,10 +7,10 @@ rule integrate_annotations:
     input:
         fasta=PROTEIN_FASTA,
         tables=targets,
-        dbcan_evidence=[f"{OUTDIR}/.dbcan_evidence.tsv"] if "dbcan" in SELECTED_DBS else []
+        dbcan_evidence=[f"{RUN_DIR}/.dbcan_evidence.tsv"] if "dbcan" in SELECTED_DBS else []
     output:
-        tsv=temp(f"{OUTDIR}/.kolach_annotations_raw.tsv") if ADD_PATHWAYS else f"{OUTDIR}/kolach_annotations.tsv",
-        evidence=f"{OUTDIR}/kolach_evidence.tsv"
+        tsv=temp(f"{RUN_DIR}/.kolach_annotations_raw.tsv") if ADD_PATHWAYS else f"{RUN_DIR}/kolach_annotations.tsv",
+        evidence=f"{RUN_DIR}/kolach_evidence.tsv"
     params:
         database_dir=config.get("database_dir"),
         eggnog_min_bitscore=float(config.get("eggnog_min_bitscore", 60.0)),
@@ -20,16 +20,18 @@ rule integrate_annotations:
         heuristic_bitscore_fraction=float(config.get("heuristic_bitscore_fraction", 0.75)),
         heuristic_e_value=float(config.get("heuristic_e_value", 1e-5))
     run:
-        kofam_file = f"{OUTDIR}/kofam_annotations.tsv" if "kofam" in SELECTED_DBS else None
-        deepkoala_file = f"{OUTDIR}/deepkoala_annotations.tsv" if "deepkoala" in SELECTED_DBS else None
-        eggnog_file = f"{OUTDIR}/eggnog_annotations.tsv" if "eggnog" in SELECTED_DBS else None
+        # This run's directory (genomes/<name>/ when several genomes are annotated).
+        run_dir = Path(output.evidence).parent
+        kofam_file = f"{run_dir}/kofam_annotations.tsv" if "kofam" in SELECTED_DBS else None
+        deepkoala_file = f"{run_dir}/deepkoala_annotations.tsv" if "deepkoala" in SELECTED_DBS else None
+        eggnog_file = f"{run_dir}/eggnog_annotations.tsv" if "eggnog" in SELECTED_DBS else None
 
         integrate_annotations(
             protein_fasta=input.fasta,
             kofam_tsv=kofam_file,
             deepkoala_tsv=deepkoala_file,
             eggnog_tsv=eggnog_file,
-            dbcan_tsv=f"{OUTDIR}/dbcan_overview.tsv" if "dbcan" in SELECTED_DBS else None,
+            dbcan_tsv=f"{run_dir}/dbcan_overview.tsv" if "dbcan" in SELECTED_DBS else None,
             dbcan_evidence_tsv=input.dbcan_evidence[0] if input.dbcan_evidence else None,
             output_tsv=output.tsv,
             evidence_tsv=output.evidence,

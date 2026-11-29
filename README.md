@@ -96,8 +96,33 @@ By default `annotate` uses every annotation database (kofam, eggnog, deepkoala, 
 
 To start from a nucleotide genome FASTA instead of predicted proteins, pass `--genome-fasta` in place of `--protein-fasta`. `kolach` will first run `pprodigal` (`prodigal -p meta`) in parallel to write `prodigal_proteins.faa`, `prodigal_genes.fna`, and `prodigal_genes.gff` in `--output-dir`, then annotate the predicted proteins. The terminal `*` stop codon is removed from `prodigal_proteins.faa`, so the proteins match stop-free inputs (DeepKOALA would otherwise read `*` as an unknown residue). A `--gene-genome-map` must use the predicted gene IDs (`<contig>_<n>`); it is checked as soon as gene prediction finishes.
 
+#### Several genomes in one run
+
+`--protein-fasta` and `--genome-fasta` accept several FASTAs, or directories of them (files ending in `.faa`, `.fa`, `.fasta`, `.fna` and the other usual FASTA suffixes, optionally `.gz`; subdirectories are not searched):
+
+```bash
+kolach annotate --genome-fasta bins/ --database-dir /path/to/databases --output-dir kolach_output --add-specialisations
+```
+
+Each FASTA is one genome, named after its file without the FASTA suffix (`bins/mag_01.fna.gz` → `mag_01`). Names must be unique, must not start with `.`, and must not contain whitespace, braces or quotes; hidden files in a directory are skipped.
+
+Each genome is annotated on its own, in `genomes/<genome>/`, by the same steps and settings as `kolach annotate` on that FASTA alone: gene prediction, every annotation tool, integration, pathways and specialisation (the genome ID is the genome's name). A genome's results therefore do not depend on which other genomes are in the run: its files in `genomes/<genome>/` are the same as a run on that FASTA alone would write, including KOfam E-values, which depend on the number of proteins searched. Under `--executor slurm`, every step of every genome is its own job, so genomes run in parallel. Each genome repeats each tool's start-up (loading the KOfam profiles, the eggNOG and DeepKOALA databases), which is the cost of keeping genomes independent.
+
+When every genome has finished, `kolach` writes combined tables to `--output-dir`:
+- `kolach_annotations.tsv` and `kolach_evidence.tsv`: every genome's rows, in input order, with gene IDs `<genome>__<gene>` so they are unique across genomes. All other values are copied unchanged.
+- `kolach_gene_genome_map.tsv` (`gene_id`, `genome`, `source_gene_id`): maps each combined gene ID to its genome and original ID. Pass it to `kolach compare --gene-genome-map`.
+- With `--add-specialisations`: `kolach_specialisations.tsv`, `kolach_metabolic_pathways.tsv`, `kolach_kegg_modules.tsv`, `kolach_product_refined.tsv`, `kolach_specialisation_assessment.tsv`, `kolach_cazy_substrates.tsv` (and the module matrix with `--write-matrices`), concatenated. These already have a `genome` column; gene IDs inside them (e.g. `genes` in the CAZy table) are each genome's own IDs. Per-tool tables, GraftM markers and the specialisation metadata stay in `genomes/<genome>/`; run `kolach specialise --annotation-dir kolach_output/genomes/<genome>` to re-evaluate one genome.
+
+`--genome-id` and `--gene-genome-map` are for a single input FASTA and are rejected with several. A single FASTA, given directly or as the only FASTA in a directory, is annotated in `--output-dir` itself, as before.
+
+#### Run manifest
+
+When the workflow succeeds, `annotate` writes `kolach_run.json` to `--output-dir`. It records the kolach version, the command line and workflow settings, the path and SHA-256 of each input FASTA, the databases used (each download manifest; KOfam `ko_list` SHA-256; the eggNOG database version; the DeepKOALA release and model; the dbCAN, GraftM and KEGG module caches when used), the versions of the packages and executables the run called, and the SHA-256 of each main output. Large database files (KOfam profiles, eggNOG and DIAMOND databases) are recorded by size and modification time rather than hashed. The manifest is deleted when a run starts and rewritten only on success, so if it is present, it describes the outputs next to it.
+
+A gzipped protein FASTA is decompressed to a temporary `input_proteins.faa` in the output directory (in `genomes/<genome>/` with several genomes), which the tools read and which is deleted when they finish.
+
 Key options:
-- `--protein-fasta` / `--genome-fasta`: Input protein FASTA, or nucleotide genome FASTA (mutually exclusive; `--genome-fasta` runs `pprodigal -p meta` before annotation).
+- `--protein-fasta` / `--genome-fasta`: Input protein FASTA(s), or nucleotide genome FASTA(s), as files or directories (mutually exclusive; `--genome-fasta` runs `pprodigal -p meta` before annotation; several FASTAs are annotated together as described above).
 - `--databases`: Annotation databases to run (default: all of kofam, eggnog, deepkoala and dbcan found in `--database-dir`).
 - `--prodigal-chunksize`: Sequences per `pprodigal` chunk (`-C`) with `--genome-fasta` (default: auto-sized to `ceil(contigs / threads)`, capped at `2000`).
 - `--deepkoala-model`: `full` (complete proteins, default) or `frag` (metagenomic fragments).
@@ -187,8 +212,8 @@ kolach compare \
 ```
 
 Inputs:
-- `--annotation-table`: one `kolach_annotations.tsv` that covers every genome, for example from a single `annotate` run on all proteins.
-- `--gene-genome-map` (TSV with `gene_id` and `genome` columns) or `--genome-column` (a column of the annotation table; default `genome`) assigns genes to genomes.
+- `--annotation-table`: one `kolach_annotations.tsv` that covers every genome, for example from a single `annotate` run on several genomes.
+- `--gene-genome-map` (TSV with `gene_id` and `genome` columns, such as the `kolach_gene_genome_map.tsv` a multi-genome `annotate` run writes) or `--genome-column` (a column of the annotation table; default `genome`) assigns genes to genomes.
 - `--groups`: an anvi'o groups-txt file: a TSV with a header row, genome names in the first column (any header, e.g. `item`), and a `group` column. At least two groups are required. Genomes without a group are not compared, but, as in anvi'o, a feature found only in them is still reported with no presence in any group (score 0, p-value 1), and it counts towards the q-values. With `--include-ungrouped`, those genomes are compared as an extra group named `UNGROUPED`. This option is kolach's own: anvi'o's `--include-ungrouped` has no effect in its across-genomes program.
 - `--features` (default `ko`):
   - `ko`: KOs in `--ko-column` (default `accepted_ko`).

@@ -4,9 +4,9 @@ rule predict_genes:
     input:
         genome=GENOME_FASTA
     output:
-        proteins=f"{OUTDIR}/prodigal_proteins.faa",
-        genes_fna=f"{OUTDIR}/prodigal_genes.fna",
-        gff=f"{OUTDIR}/prodigal_genes.gff"
+        proteins=f"{RUN_DIR}/prodigal_proteins.faa",
+        genes_fna=f"{RUN_DIR}/prodigal_genes.fna",
+        gff=f"{RUN_DIR}/prodigal_genes.gff"
     threads:
         int(config.get("threads", 1))
     # Chunk size and the gene-genome map are read from config here, not given
