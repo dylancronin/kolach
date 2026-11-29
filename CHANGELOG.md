@@ -4,6 +4,19 @@
 
 ### Added
 
+- `kolach annotate` runs several genomes at once: `--protein-fasta` and
+  `--genome-fasta` take several FASTAs or directories of them. Each FASTA is
+  a genome named after its file and annotated on its own in
+  `genomes/<genome>/`, exactly as a run on that FASTA alone would be, so
+  adding genomes never changes another genome's results. Combined
+  `kolach_annotations.tsv`/`kolach_evidence.tsv` (gene IDs
+  `<genome>__<gene>`), `kolach_gene_genome_map.tsv` for `kolach compare`,
+  and, with `--add-specialisations`, combined specialisation tables are
+  written to `--output-dir`.
+- `kolach annotate` writes `kolach_run.json` after a successful run: kolach
+  and tool versions, command and settings, input FASTA checksums, database
+  releases (download manifests, `ko_list` checksum, eggNOG database version,
+  DeepKOALA release) and output checksums.
 - KEGG module completeness in `specialise` and `annotate --add-specialisations`:
   `kolach_kegg_modules.tsv` reports per-genome reaction coverage, KO coverage,
   strict step completeness and calls from a `kegg_modules.json` cache that
@@ -19,6 +32,20 @@
   re-fetches files that are already present.
 
 ### Changed
+
+- A gzipped protein FASTA (`--protein-fasta proteins.faa.gz`) now works: it
+  is decompressed once to `input_proteins.faa` in the output directory and
+  every tool reads that. Before, DeepKOALA and the KOfam step failed on it.
+- With `--deepkoala-release latest`, DeepKOALA now reruns when a newer
+  release is downloaded (the resolved release's manifest is a rule input),
+  and `--add-pathways` reruns when `ko00001.json` is refreshed.
+- Rerunning `annotate` on an output directory from an earlier version reruns
+  some steps once, because their rule code or inputs changed: DeepKOALA,
+  integration, pathways, GraftM and specialisation (KOfam, eggNOG and dbCAN
+  are not rerun). With a gzipped protein FASTA, every tool reruns once,
+  because it now reads the decompressed copy.
+- DeepKOALA's model link in the environment is replaced atomically, so
+  concurrent DeepKOALA jobs (one per genome) cannot fail switching releases.
 
 - Downloaded files get the permissions the umask gives a normal write
   instead of owner-only (0600), so a shared database directory stays

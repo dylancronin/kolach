@@ -12,8 +12,9 @@ SPECIALISATION_FILES = [
 ]
 if WRITE_MATRICES:
     SPECIALISATION_FILES.append(MODULES_MATRIX)
+# With several genomes the CLI rejects a map: each genome is its own run.
 GENE_GENOME_MAP = (str(Path(config["gene_genome_map"]).expanduser().resolve())
-                   if config.get("gene_genome_map") else None)
+                   if config.get("gene_genome_map") and not MULTI_GENOME else None)
 # Rule data are inputs so edits to bundled definitions trigger a rerun.
 SPECIALISATION_RULES = sorted(str(path) for path in DATA_DIR.rglob("*") if path.is_file())
 GENOME_ID = config.get("genome_id")
@@ -26,24 +27,25 @@ localrules: specialise_genomes
 
 rule specialise_genomes:
     input:
-        annotations=f"{OUTDIR}/kolach_annotations.tsv",
-        markers=f"{OUTDIR}/kolach_graftm_markers.tsv",
+        annotations=f"{RUN_DIR}/kolach_annotations.tsv",
+        markers=f"{RUN_DIR}/kolach_graftm_markers.tsv",
         genome_map=[GENE_GENOME_MAP] if GENE_GENOME_MAP else [],
         graftm_manifest=f"{GRAFTM_DIR}/manifest.json",
         kegg_modules=str(DB_DIR / MODULES_CACHE),
         rules=SPECIALISATION_RULES
     output:
-        [f"{OUTDIR}/{filename}" for filename in SPECIALISATION_FILES]
+        [f"{RUN_DIR}/{filename}" for filename in SPECIALISATION_FILES]
     params:
         # Config used only inside run is invisible to Snakemake's change tracking.
-        genome_id=GENOME_ID,
+        # Several genomes: each genome's run is specialised on its own, as that genome.
+        genome_id=(lambda wildcards: wildcards.genome) if MULTI_GENOME else GENOME_ID,
         genome_map=GENE_GENOME_MAP,
         database_dir=str(DB_DIR),
         include_signature=INCLUDE_SIGNATURE,
         write_matrices=WRITE_MATRICES
     run:
         specialise(
-            input.annotations, OUTDIR,
+            input.annotations, str(Path(input.annotations).parent),
             genome_id=params.genome_id,
             gene_genome_map=params.genome_map,
             markers=input.markers,

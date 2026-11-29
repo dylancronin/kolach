@@ -468,7 +468,8 @@ class TestDbcan(unittest.TestCase):
         for command in ["download", "annotate"]:
             argv = ["kolach", command, "--databases", "dbcan", "--database-dir", str(self.root)]
             if command == "annotate":
-                argv += ["--protein-fasta", str(self.fasta)]
+                # Keep the run manifest out of the cwd's default ./kolach_output.
+                argv += ["--protein-fasta", str(self.fasta), "--output-dir", str(self.root / "annotate_out")]
             with patch.object(sys, "argv", argv), patch("kolach.cli.run_workflow") as run, \
                     patch.object(dbcan, "check_dependencies"):
                 run.return_value = 0
@@ -549,7 +550,13 @@ else:
         self.assertTrue(summary.exists())
         self.assertIn("dbcan_id", summary.read_text().splitlines()[0])
         self.assertEqual(sorted(p.name for p in out.iterdir()),
-                         ["dbcan_overview.tsv", "kolach_annotations.tsv", "kolach_evidence.tsv"])
+                         ["dbcan_overview.tsv", "kolach_annotations.tsv", "kolach_evidence.tsv", "kolach_run.json"])
+        manifest = json.loads((out / "kolach_run.json").read_text())
+        self.assertEqual(manifest["databases"]["dbcan"]["download_manifest"],
+                         json.loads((database / "dbcan" / "manifest.json").read_text())
+                         if (database / "dbcan" / "manifest.json").is_file() else None)
+        self.assertEqual(set(manifest["outputs"]), {"dbcan_overview.tsv", "kolach_annotations.tsv",
+                                                    "kolach_evidence.tsv"})
         with open(out / "kolach_evidence.tsv") as handle:
             audit = list(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual(len(audit), 5)

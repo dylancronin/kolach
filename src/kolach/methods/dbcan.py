@@ -50,6 +50,11 @@ EC = re.compile(r"\d+\.(?:\d+|-)\.(?:\d+|-)\.(?:n?\d+|-)")
 OWNER_FILE = ".kolach_dbcan_native"
 OWNER_TEXT = "Kolach dbCAN native outputs v1\n"
 RAW_SIDECARS = ("dbcan_evidence.tsv", "dbcan_metadata.json")
+# Files `--dbcan-keep-raw` keeps, relative to the run directory.
+RAW_OUTPUTS = (*RAW_SIDECARS, *(f"dbcan/{name}" for name in (
+    "overview.tsv", "dbCAN_hmm_results.tsv", "dbCANsub_hmm_results.tsv",
+    "diamond.out", "input.faa", "gene_ids.tsv", "run.log",
+)))
 
 
 def sha256(path):

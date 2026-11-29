@@ -11,6 +11,10 @@ import sys
 import tempfile
 
 from kolach import package_version
+from kolach.genomes import (  # noqa: F401 (FASTA_SUFFIXES and genome_name are re-exported)
+    FASTA_SUFFIXES, check_combined_ids, expand_inputs, genome_name, name_genomes,
+)
+from kolach.manifest import RUN_MANIFEST, remove_run_manifest, write_run_manifest
 
 
 def positive_float(value: str) -> float:
@@ -211,16 +215,20 @@ def build_parser() -> argparse.ArgumentParser:
     annotate_input = annotate_parser.add_mutually_exclusive_group(required=True)
     annotate_input.add_argument(
         "-p", "--protein-fasta",
-        type=str,
+        nargs="+",
+        action="extend",
         default=None,
-        help="Path to the input protein FASTA file.",
+        help="Input protein FASTA file(s), or directories of them. With several FASTAs, each is one genome "
+        "named after its file and annotated on its own in genomes/<genome>/; combined tables use "
+        "<genome>__<gene> IDs and kolach_gene_genome_map.tsv is written.",
     )
     annotate_input.add_argument(
         "-g", "--genome-fasta",
-        type=str,
+        nargs="+",
+        action="extend",
         default=None,
-        help="Path to an input nucleotide genome FASTA file. Runs pprodigal (-p meta) "
-        "to predict proteins before annotation.",
+        help="Input nucleotide genome FASTA file(s), or directories of them. Runs pprodigal (-p meta) on each "
+        "genome to predict proteins before annotation; several genomes are handled as for --protein-fasta.",
     )
 
     annotate_parser.add_argument(
@@ -364,10 +372,12 @@ def build_parser() -> argparse.ArgumentParser:
     annotate_group = annotate_parser.add_mutually_exclusive_group()
     annotate_group.add_argument(
         "-i", "--genome-id",
-        help="Genome name for specialisation (default: the input FASTA file name without extension).")
+        help="Genome name for specialisation of a single input FASTA (default: its file name without "
+        "extension).")
     annotate_group.add_argument(
         "-G", "--gene-genome-map",
-        help="TSV mapping gene_id to genome when the FASTA holds several genomes.")
+        help="TSV mapping gene_id to genome when the one input FASTA holds several genomes "
+        "(with several input FASTAs, kolach writes kolach_gene_genome_map.tsv itself).")
 
     _add_executor_options(annotate_parser, gpu=True)
 
@@ -619,18 +629,23 @@ def annotate_config(args) -> dict:
         "add_pathways": args.add_pathways,
         "add_specialisations": args.add_specialisations,
     }
-    if args.genome_fasta:
-        config["genome_fasta"] = args.genome_fasta
+    genomes = annotate_inputs(args)
+    if len(genomes) > 1:
+        config["genomes"] = genomes
+        config["input_type"] = "genome" if args.genome_fasta else "protein"
+    elif args.genome_fasta:
+        config["genome_fasta"] = genomes[0]["fasta"]
     else:
-        config["protein_fasta"] = args.protein_fasta
+        config["protein_fasta"] = genomes[0]["fasta"]
     if args.add_specialisations:
         # Specialisation needs dbCAN's CAZy evidence; add it rather than fail.
         config["include_signature"] = args.include_signature
         config["write_matrices"] = args.write_matrices
         if "dbcan" not in config["databases"]:
             config["databases"].append("dbcan")
-        if not args.gene_genome_map:
-            config["genome_id"] = args.genome_id or genome_name(args.protein_fasta or args.genome_fasta)
+        # Several genomes are grouped by the map the workflow writes.
+        if not args.gene_genome_map and len(genomes) == 1:
+            config["genome_id"] = args.genome_id or genomes[0]["name"]
     for key in ("eggnog_sensmode", "eggnog_temp_dir", "eggnog_dmnd_block_size", "eggnog_dmnd_index_chunks",
                 "gene_genome_map", "prodigal_chunksize"):
         value = getattr(args, key)
@@ -734,18 +749,17 @@ def slurm_arguments(args) -> list:
     ]
 
 
-FASTA_SUFFIXES = (".faa", ".fa", ".fasta", ".fas", ".fna", ".ffn", ".frn", ".fn", ".pep", ".aa", ".prot", ".protein")
+def annotate_inputs(args) -> list[dict]:
+    """The genomes `annotate` runs on, as [{name, fasta}].
 
-
-def genome_name(protein_fasta) -> str:
-    """Genome name from the FASTA file name: drop .gz, then one FASTA suffix."""
-    name = Path(protein_fasta).name
-    if name.lower().endswith((".gz", ".gzip")):
-        name = name.rsplit(".", 1)[0]
-    stem, dot, suffix = name.rpartition(".")
-    if dot and stem and f".{suffix.lower()}" in FASTA_SUFFIXES:
-        name = stem
-    return name
+    One FASTA keeps its gene IDs and is named after its file (or --genome-id).
+    Several are combined by the workflow, so their names must be unique and
+    usable inside gene IDs.
+    """
+    fastas = expand_inputs(args.protein_fasta or args.genome_fasta)
+    if len(fastas) == 1:
+        return [{"name": genome_name(fastas[0]), "fasta": str(fastas[0])}]
+    return name_genomes(fastas)
 
 
 def check_gene_genome_map(path, gene_ids) -> None:
@@ -869,6 +883,13 @@ def main(argv=None):
             parser.error("--include-signature and --write-matrices require --add-specialisations")
         if args.genome_id is not None and not args.genome_id.strip():
             parser.error("--genome-id cannot be empty")
+        try:
+            args.genomes = annotate_inputs(args)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if len(args.genomes) > 1 and (args.genome_id or args.gene_genome_map):
+            parser.error("--genome-id and --gene-genome-map apply to a single input FASTA; with several, "
+                         "each FASTA is one genome and kolach writes kolach_gene_genome_map.tsv")
         if args.databases is None:
             try:
                 args.databases = downloaded_databases(args.database_dir, args.deepkoala_release, args.eggnog_mode)
@@ -935,18 +956,40 @@ def main(argv=None):
                                           genome=bool(args.genome_fasta))
             # Duplicate IDs would only be rejected at the integrate step, after
             # every annotation method has already run.
-            if args.protein_fasta:
-                gene_ids = read_fasta_ids(args.protein_fasta)
-                if args.gene_genome_map:
-                    check_gene_genome_map(args.gene_genome_map, gene_ids)
-            elif not read_fasta_ids(args.genome_fasta):
-                raise ValueError(f"Genome FASTA '{args.genome_fasta}' contains no sequences.")
+            gene_ids = {}
+            for genome in args.genomes:
+                ids = read_fasta_ids(genome["fasta"])
+                # An empty single protein FASTA has always been allowed through.
+                if not ids and (args.genome_fasta or len(args.genomes) > 1):
+                    kind = "Protein" if args.protein_fasta else "Genome"
+                    raise ValueError(f"{kind} FASTA '{genome['fasta']}' contains no sequences.")
+                gene_ids[genome["name"]] = ids
+            if len(args.genomes) > 1:
+                # Predicted genes are named <contig>_<n>, so contig IDs that collide
+                # once prefixed would make colliding gene IDs in the combined tables.
+                check_combined_ids(gene_ids)
+            elif args.protein_fasta and args.gene_genome_map:
+                check_gene_genome_map(args.gene_genome_map, gene_ids[args.genomes[0]["name"]])
         except (OSError, ImportError, ValueError) as exc:
             parser.exit(1, f"kolach annotate: error: {exc}\n")
+        # A manifest left by an earlier run would describe outputs this run replaces.
+        manifest = Path(args.output_dir) / RUN_MANIFEST
+        try:
+            remove_run_manifest(manifest)
+        except OSError as exc:
+            parser.exit(1, f"kolach annotate: error: cannot remove {manifest}: {exc}\n")
         returncode = run_workflow("annotate.smk", config, cores=args.threads, slurm_args=slurm_args,
                                   config_dir=Path(args.output_dir) / ".kolach")
         if returncode != 0:
             sys.exit(returncode)
+        try:
+            write_run_manifest(manifest, config, argv=sys.argv if argv is None else ["kolach", *argv],
+                               genomes=args.genomes, input_type="genome" if args.genome_fasta else "protein")
+        except (OSError, ValueError) as exc:
+            # The annotations are complete; a failed manifest must not hide that.
+            print(f"kolach annotate: warning: could not write {manifest}: {exc}", file=sys.stderr)
+        else:
+            print(f"[kolach] Wrote run manifest to {manifest}", file=sys.stderr)
 
     elif args.command == "integrate":
         from kolach.integrate import integrate_annotations

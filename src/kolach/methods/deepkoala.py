@@ -6,6 +6,7 @@ GenomeNet and linking them for upstream model loading.
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -80,8 +81,12 @@ def setup_resources_link(database_dir, release):
     if target_link.is_symlink():
         # Symlink may be safely replaced if it does not already point at our source
         if target_link.resolve() != source_dir.resolve():
-            target_link.unlink()
-            target_link.symlink_to(source_dir, target_is_directory=True)
+            # Replace the link atomically: per-genome DeepKOALA jobs can run at the
+            # same time, and unlink-then-create would make the slower one fail.
+            staged = target_link.with_name(f".{target_link.name}.{os.getpid()}")
+            staged.unlink(missing_ok=True)
+            staged.symlink_to(source_dir, target_is_directory=True)
+            os.replace(staged, target_link)
         return
 
     if target_link.exists():

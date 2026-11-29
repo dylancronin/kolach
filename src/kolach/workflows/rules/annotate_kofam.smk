@@ -7,7 +7,7 @@ rule annotate_kofam:
         profiles=f"{KOFAM_DIR}/profiles.hmm",
         ko_list=f"{KOFAM_DIR}/ko_list"
     output:
-        tsv=f"{OUTDIR}/kofam_annotations.tsv"
+        tsv=f"{RUN_DIR}/kofam_annotations.tsv"
     threads:
         int(config.get("threads", 1))
     params:
