@@ -51,6 +51,7 @@ else:
 SELECTED_DBS = set(config.get("databases", ["kofam"]))
 ADD_PATHWAYS = str(config.get("add_pathways", "false")).lower() in ("true", "1", "yes")
 ADD_SPECIALISATIONS = str(config.get("add_specialisations", "false")).lower() in ("true", "1", "yes")
+ADD_REPORT = str(config.get("add_report", "false")).lower() in ("true", "1", "yes")
 
 
 def per_genome(paths):
@@ -112,6 +113,9 @@ if targets:
     if MULTI_GENOME:
         include: "rules/combine_genomes.smk"
         all_targets += COMBINED_FILES
+    if ADD_REPORT:
+        include: "rules/report.smk"
+        all_targets.append(f"{OUTDIR}/{REPORT_FILE}")
 else:
     all_targets = []
 

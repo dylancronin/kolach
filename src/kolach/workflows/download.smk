@@ -43,14 +43,17 @@ if "deepkoala" in SELECTED_DBS:
     include: "rules/download_deepkoala.smk"
 
 if targets or config.get("refresh_kegg"):
-    # KEGG Orthology hierarchy used by --add-pathways, fetched up front so the
-    # annotation workflow does not need network access. `--refresh-kegg` alone
-    # fetches only these two files (the CLI force-runs their rules).
+    # KEGG Orthology hierarchy, modules and maps (--add-pathways, --add-specialisations,
+    # --add-report), fetched up front so the annotation workflow does not need network
+    # access. `--refresh-kegg` alone fetches only these files (the CLI force-runs their rules).
     KEGG_HIERARCHY = str(DB_DIR / "ko00001.json")
+    from kolach.kegg_maps import MAPS_CACHE
     from kolach.metabolism.modules import MODULES_CACHE
 
     KEGG_MODULES = str(DB_DIR / MODULES_CACHE)
-    targets.extend([KEGG_HIERARCHY, KEGG_MODULES])
+    # Map geometry for `kolach report` / `annotate --add-report`.
+    KEGG_MAPS = str(DB_DIR / MAPS_CACHE)
+    targets.extend([KEGG_HIERARCHY, KEGG_MODULES, KEGG_MAPS])
     include: "rules/download_kegg.smk"
 
 localrules: all
