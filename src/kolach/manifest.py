@@ -158,12 +158,17 @@ def database_records(config: dict) -> dict:
     if "dbcan" in databases:
         records["dbcan"] = {"download_manifest": _json_file(root / "dbcan" / "manifest.json")}
     if _truthy(config.get("add_specialisations")):
+        records["graftm"] = {"download_manifest": _json_file(root / "graftm" / "manifest.json")}
+    if _truthy(config.get("add_specialisations")) or _truthy(config.get("add_report")):
         from kolach.metabolism.modules import MODULES_CACHE
 
-        records["graftm"] = {"download_manifest": _json_file(root / "graftm" / "manifest.json")}
         records["kegg_modules"] = _optional_file(root / MODULES_CACHE)
-    if _truthy(config.get("add_pathways")):
+    if _truthy(config.get("add_pathways")) or _truthy(config.get("add_report")):
         records["kegg_hierarchy"] = _optional_file(root / "ko00001.json")
+    if _truthy(config.get("add_report")):
+        from kolach.kegg_maps import MAPS_CACHE
+
+        records["kegg_maps"] = _optional_file(root / MAPS_CACHE)
     return records
 
 
@@ -249,6 +254,11 @@ def output_records(config: dict, genomes, predicted_genes: bool) -> dict:
         relative.append(GENE_MAP_FILE)
     else:
         relative = names
+    if _truthy(config.get("add_report")):
+        from kolach.report import REPORT_FILE
+
+        # One viewer for the whole run, beside the (combined) tables.
+        relative.append(REPORT_FILE)
     return {name: _optional_file(output_dir / name) for name in relative}
 
 

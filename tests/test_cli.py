@@ -501,7 +501,7 @@ class TestSlurmExecutor(unittest.TestCase):
             cli.main(["download", "--database-dir", "db", "--refresh-kegg"])
         self.assertEqual(run.call_args.kwargs["extra_args"],
                          ["--rerun-triggers", "mtime", "--forcerun", "download_kegg_hierarchy",
-                          "download_kegg_modules", "--keep-going"])
+                          "download_kegg_modules", "download_kegg_maps", "--keep-going"])
         config = run.call_args.args[1]
         self.assertEqual((config["databases"], config["refresh_kegg"]), ([], True))
         with mock.patch.object(cli, "run_workflow", return_value=0) as run:

@@ -175,12 +175,14 @@ class TestWorkflowDryRun(unittest.TestCase):
         for name in (".download_complete", "manifest.json"):
             (self.db / "graftm" / name).write_text("{}")
         (self.db / MODULES_CACHE).write_text("{}")
+        (self.db / "kegg_maps.json").write_text("{}")
+        (self.db / "ko00001.json").write_text("{}")
         genome = self.dir / "bin1.fna"
         genome.write_text(">c1\nATG\n")
         second = self.dir / "bin2.fna"
         second.write_text(">c1\nATG\n")
         options = {"databases": ["kofam", "eggnog", "dbcan"], "add_specialisations": True, "write_matrices": True,
-                   "dbcan_keep_raw": True, "add_pathways": True}
+                   "dbcan_keep_raw": True, "add_pathways": True, "add_report": True}
         cases = {
             "single_protein": ({"protein_fasta": str(self.fasta)}, [{"name": "proteins", "fasta": str(self.fasta)}],
                                "protein"),
@@ -199,6 +201,17 @@ class TestWorkflowDryRun(unittest.TestCase):
                            if not Path(path).name.startswith(".")}
                 recorded = manifest.output_records(config, genomes, input_type == "genome")
                 self.assertEqual({str(self.dir / case / name) for name in recorded}, targets)
+                report_rule = out.split("rule build_report:", 1)[1]
+                report_inputs = next(line for line in report_rule.splitlines() if line.startswith("    input:"))
+                for name in ("ko00001.json", MODULES_CACHE, "viewer.html", "dagre-0.8.5.min.js",
+                             "kolach_metabolic_pathways.tsv", "kolach_specialisations.tsv", "kolach_cazy_substrates.tsv"):
+                    self.assertIn(name, report_inputs)
+                run_dirs = [self.dir / case]
+                if len(genomes) > 1:
+                    run_dirs = [self.dir / case / "genomes" / genome["name"] for genome in genomes]
+                for run_dir in run_dirs:
+                    self.assertIn(str(run_dir / "kolach_specialisation_metadata.json"), report_inputs)
+                    self.assertIn(str(run_dir / "kolach_graftm_markers.tsv"), report_inputs)
 
     def test_latest_deepkoala_release_is_a_rule_input(self):
         for release in ("202601", "202608"):
@@ -226,7 +239,7 @@ class TestWorkflowDryRun(unittest.TestCase):
         empty = self.dir / "empty_db"
         out = self.dry_run("download.smk", {"database_dir": str(empty), "databases": ["kofam", "eggnog"]})
         for rule in ("download_kofam", "download_eggnog", "download_kegg_hierarchy",
-                     "download_kegg_modules", "kegg_modules.json"):
+                     "download_kegg_modules", "kegg_modules.json", "download_kegg_maps", "kegg_maps.json"):
             self.assertIn(rule, out)
 
     def test_download_dbcan_and_kegg(self):
@@ -237,13 +250,16 @@ class TestWorkflowDryRun(unittest.TestCase):
                        "CAZy.dmnd", "dbCAN.hmm", "dbCAN-sub.hmm", "fam-substrate-mapping.tsv"):
             self.assertIn(target, out)
 
-    def test_refresh_kegg_replaces_both_files_and_keeps_them_on_failure(self):
+    def test_refresh_kegg_replaces_the_files_and_keeps_them_on_failure(self):
         from tests.test_kegg_modules import flat_entry, module_record, write_fixture_cache
 
         cache = write_fixture_cache(self.db, {"M00001": module_record("K00001")})
         hierarchy = self.db / "ko00001.json"
         hierarchy.write_text(json.dumps({"name": "old", "children": []}))
-        originals = cache.read_bytes(), hierarchy.read_bytes()
+        maps = self.db / "kegg_maps.json"
+        maps.write_text(json.dumps({"version": 2, "source": "old", "maps": {"ko00010": {"entries": []}},
+                                    "missing": [], "compounds": {}}))
+        originals = cache.read_bytes(), hierarchy.read_bytes(), maps.read_bytes()
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(self.dir), str(SRC)]),
                "XDG_CACHE_HOME": str(self.dir / "cache")}
         command = [sys.executable, "-m", "kolach.cli", "download", "-D", str(self.db), "-K"]
@@ -252,10 +268,11 @@ class TestWorkflowDryRun(unittest.TestCase):
             (self.dir / "sitecustomize.py").write_text(fake)
             return subprocess.run(command, cwd=self.dir, capture_output=True, text=True, env=env)
 
-        def fake(hierarchy_fails, modules_fail):
+        def fake(hierarchy_fails, modules_fail, maps_fail=None):
+            maps_fail = modules_fail if maps_fail is None else maps_fail
             return ("import json\n"
                     "from pathlib import Path\n"
-                    "from kolach import pathways\n"
+                    "from kolach import kegg_maps, pathways\n"
                     "from kolach.metabolism import modules\n"
                     f"listing, batch = {listing!r}, {batch!r}\n"
                     "def fetch_modules(endpoint):\n"
@@ -266,7 +283,14 @@ class TestWorkflowDryRun(unittest.TestCase):
                     f"    if {hierarchy_fails}:\n"
                     "        raise OSError('offline test: KEGG hierarchy unavailable')\n"
                     "    Path(destination).write_text(json.dumps({'name': 'new', 'children': []}))\n"
+                    "def fetch_maps(database_dir, force_download=False, verbose=True, kgml_dir=None):\n"
+                    f"    if {maps_fail}:\n"
+                    "        raise OSError('offline test: KEGG maps unavailable')\n"
+                    "    cache = {'version': 2, 'source': 'new', 'maps': {'ko00020': {'entries': []}},\n"
+                    "             'missing': [], 'compounds': {}}\n"
+                    "    return kegg_maps.write_maps_cache(cache, Path(database_dir) / kegg_maps.MAPS_CACHE)\n"
                     "modules._fetch = fetch_modules\n"
+                    "kegg_maps.download_kegg_maps = fetch_maps\n"
                     "pathways.download_atomic = fetch_hierarchy\n"
                     "modules.time.sleep = lambda seconds: None\n")
 
@@ -277,19 +301,31 @@ class TestWorkflowDryRun(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0, output)
         self.assertIn("KEGG hierarchy unavailable", output)
         self.assertIn("KEGG modules unavailable", output)
-        self.assertEqual((cache.read_bytes(), hierarchy.read_bytes()), originals)
+        self.assertEqual((cache.read_bytes(), hierarchy.read_bytes(), maps.read_bytes()), originals)
 
         # Only the hierarchy fails: the module cache is still refreshed.
         partial = run(fake(True, False))
         self.assertNotEqual(partial.returncode, 0, partial.stdout + partial.stderr)
         self.assertEqual(hierarchy.read_bytes(), originals[1])
         self.assertEqual(list(json.loads(cache.read_text())["modules"]), ["M00002"])
+        # The map list comes from the hierarchy, so the map cache waits for it.
+        self.assertEqual(maps.read_bytes(), originals[2])
+        cache.write_bytes(originals[0])
+
+        # Only the maps fail: the hierarchy and modules are refreshed, the old map cache is kept.
+        maps_only = run(fake(False, False, maps_fail=True))
+        self.assertNotEqual(maps_only.returncode, 0, maps_only.stdout + maps_only.stderr)
+        self.assertIn("KEGG maps unavailable", maps_only.stdout + maps_only.stderr)
+        self.assertEqual(maps.read_bytes(), originals[2])
+        self.assertEqual(json.loads(hierarchy.read_text())["name"], "new")
+        hierarchy.write_bytes(originals[1])
         cache.write_bytes(originals[0])
 
         refreshed = run(fake(False, False))
         self.assertEqual(refreshed.returncode, 0, refreshed.stdout + refreshed.stderr)
         self.assertEqual(list(json.loads(cache.read_text())["modules"]), ["M00002"])
         self.assertEqual(json.loads(hierarchy.read_text())["name"], "new")
+        self.assertEqual(json.loads(maps.read_text())["source"], "new")
         # No database was selected, so nothing else is downloaded.
         self.assertNotIn("download_kofam", refreshed.stdout + refreshed.stderr)
 
@@ -368,7 +404,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                     local.update(name.strip() for name in line.split(":", 1)[1].split(","))
         self.assertEqual(local, {"all", "integrate_annotations", "annotate_pathways", "specialise_genomes",
                                  "combine_genomes", "decompress_proteins", "download_kegg_hierarchy",
-                                 "download_kegg_modules"})
+                                 "download_kegg_modules", "download_kegg_maps", "build_report"})
 
     def test_specialisations_require_dbcan(self):
         config_path = self.dir / "config.json"

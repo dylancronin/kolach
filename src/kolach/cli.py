@@ -183,15 +183,16 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=["eggnog", "kofam", "deepkoala", "dbcan", "graftm"],
         help="Databases to download (required unless --refresh-kegg is given). The KEGG Orthology "
-        "hierarchy (ko00001.json) and module cache (kegg_modules.json) are fetched alongside them "
-        "when missing. Specialisation also needs dbcan and graftm.",
+        "hierarchy (ko00001.json), module cache (kegg_modules.json) and map cache (kegg_maps.json) are "
+        "fetched alongside them when missing. Specialisation also needs dbcan and graftm.",
     )
 
     download_parser.add_argument(
         "-K", "--refresh-kegg",
         action="store_true",
-        help="Re-download ko00001.json and kegg_modules.json even if present, to pick up KEGG updates. "
-        "The existing files are kept if a download fails.",
+        help="Re-download ko00001.json, kegg_modules.json and kegg_maps.json even if present, to pick up "
+        "KEGG updates (or fetch the map cache for an older database directory). The existing files are kept "
+        "if a download fails.",
     )
 
     download_parser.add_argument(
@@ -369,11 +370,16 @@ def build_parser() -> argparse.ArgumentParser:
                                  help="Include KEGG signature modules with --add-specialisations.")
     annotate_parser.add_argument("-W", "--write-matrices", action="store_true",
                                  help="Write the wide KEGG module matrix with --add-specialisations.")
+    annotate_parser.add_argument(
+        "-R", "--add-report", action="store_true",
+        help="Write kolach_pathways.html, an interactive viewer of every KEGG map coloured by accepted and "
+        "alternative KOs, with per-gene evidence (and module completeness with --add-specialisations). "
+        "Needs kegg_maps.json from `kolach download`.")
     annotate_group = annotate_parser.add_mutually_exclusive_group()
     annotate_group.add_argument(
         "-i", "--genome-id",
-        help="Genome name for specialisation of a single input FASTA (default: its file name without "
-        "extension).")
+        help="Genome name of a single input FASTA for specialisation and the report (default: its file name "
+        "without extension).")
     annotate_group.add_argument(
         "-G", "--gene-genome-map",
         help="TSV mapping gene_id to genome when the one input FASTA holds several genomes "
@@ -511,6 +517,66 @@ def build_parser() -> argparse.ArgumentParser:
     specialise_parser.add_argument("-W", "--write-matrices", action="store_true",
                                    help="Write the wide KEGG module matrix.")
 
+    # Interactive KEGG map viewer for a finished annotate run. No Snakemake.
+    report_parser = subparsers.add_parser(
+        "report",
+        help="Write an interactive HTML viewer of KEGG pathway maps coloured by a run's accepted and "
+             "alternative KOs.",
+    )
+    report_parser.add_argument(
+        "-a", "--annotation-dir", required=True,
+        help="Output directory of `kolach annotate` (reads kolach_annotations.tsv, kolach_evidence.tsv and, "
+             "when present, kolach_kegg_modules.tsv and kolach_gene_genome_map.tsv).")
+    report_parser.add_argument(
+        "-D", "--database-dir", required=True,
+        help="Directory containing kegg_maps.json (from `kolach download`; `--refresh-kegg` adds it to an "
+             "older directory), ko00001.json and kegg_modules.json.")
+    report_parser.add_argument(
+        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/kolach_pathways.html).")
+    report_parser.add_argument(
+        "-g", "--genomes", nargs="+", help="Only include these genomes (default: all genomes of the run).")
+    report_group = report_parser.add_mutually_exclusive_group()
+    report_group.add_argument(
+        "-i", "--genome-id",
+        help="Name of the run's one genome (default: the name the run recorded, else the directory name).")
+    report_group.add_argument(
+        "-G", "--gene-genome-map",
+        help="TSV with gene_id and genome columns (default: the run's kolach_gene_genome_map.tsv or the "
+             "map recorded by annotate or specialisation; otherwise all genes form one genome).")
+
+    # Circular genome plot of a finished run. No Snakemake.
+    plot_parser = subparsers.add_parser(
+        "plot-genome",
+        help="Write a circular genome plot (HTML, with SVG/PNG download) labelling the EMERGE pathway "
+             "functions and CAZy substrates encoded on each contig.",
+    )
+    plot_parser.add_argument(
+        "-a", "--annotation-dir", required=True,
+        help="Output directory of `kolach annotate` (reads kolach_annotations.tsv and, when present, the "
+             "specialisation tables and kolach_gene_genome_map.tsv).")
+    plot_parser.add_argument(
+        "-F", "--gff", nargs="+",
+        help="GFF3 file(s) of the genes (default: the run's prodigal_genes.gff, written when annotate "
+             "predicted the genes). Genes are matched by their ID attribute, or Prodigal's <contig>_<n>.")
+    plot_parser.add_argument(
+        "-c", "--contigs", nargs="+",
+        help="Contig FASTA file(s), for exact contig lengths and the GC ring (default: lengths from the GFF).")
+    plot_parser.add_argument(
+        "-D", "--database-dir",
+        help="kolach database directory; its ko00001.json adds gene symbols to the labels.")
+    plot_parser.add_argument(
+        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/kolach_genome_plot.html).")
+    plot_parser.add_argument(
+        "-g", "--genomes", nargs="+", help="Only plot these genomes (default: every genome with gene positions).")
+    plot_group = plot_parser.add_mutually_exclusive_group()
+    plot_group.add_argument(
+        "-i", "--genome-id",
+        help="Name of the run's one genome (default: the name the run recorded, else the directory name).")
+    plot_group.add_argument(
+        "-G", "--gene-genome-map",
+        help="TSV with gene_id and genome columns (default: the run's kolach_gene_genome_map.tsv or the "
+             "map recorded by annotate or specialisation).")
+
     # Functional enrichment across groups of genomes (anvi'o's
     # anvi-compute-functional-enrichment-across-genomes). No Snakemake.
     compare_parser = subparsers.add_parser(
@@ -628,6 +694,7 @@ def annotate_config(args) -> dict:
         "conflict_strategy": args.conflict_strategy,
         "add_pathways": args.add_pathways,
         "add_specialisations": args.add_specialisations,
+        "add_report": args.add_report,
     }
     genomes = annotate_inputs(args)
     if len(genomes) > 1:
@@ -646,6 +713,9 @@ def annotate_config(args) -> dict:
         # Several genomes are grouped by the map the workflow writes.
         if not args.gene_genome_map and len(genomes) == 1:
             config["genome_id"] = args.genome_id or genomes[0]["name"]
+    elif args.add_report and args.genome_id and len(genomes) == 1:
+        # The report names the one genome too.
+        config["genome_id"] = args.genome_id
     for key in ("eggnog_sensmode", "eggnog_temp_dir", "eggnog_dmnd_block_size", "eggnog_dmnd_index_chunks",
                 "gene_genome_map", "prodigal_chunksize"):
         value = getattr(args, key)
@@ -793,6 +863,17 @@ def check_kegg_module_cache(database_dir) -> None:
         raise ValueError(f"{exc}. Remove the invalid cache and run `{download_cmd}`.") from exc
 
 
+def check_kegg_maps_cache(database_dir) -> None:
+    """Fail before launching the workflow if `kegg_maps.json` is missing or invalid."""
+    from kolach.kegg_maps import MAPS_CACHE, load_kegg_maps
+
+    cache = Path(database_dir).expanduser() / MAPS_CACHE
+    download_cmd = f"kolach download --refresh-kegg --database-dir {database_dir}"
+    if not cache.is_file():
+        raise ValueError(f"KEGG map cache {cache} is missing. Run `{download_cmd}`.")
+    load_kegg_maps(cache)
+
+
 def check_annotation_dependencies(databases, specialisations=False, genome=False) -> None:
     """Fail before launching the workflow if a selected method cannot run."""
     if genome:
@@ -877,8 +958,8 @@ def main(argv=None):
         parser.error("integrate --add-pathways requires --database-dir")
 
     if args.command == "annotate":
-        if not args.add_specialisations and (args.genome_id or args.gene_genome_map):
-            parser.error("--genome-id and --gene-genome-map require --add-specialisations")
+        if not (args.add_specialisations or args.add_report) and (args.genome_id or args.gene_genome_map):
+            parser.error("--genome-id and --gene-genome-map require --add-specialisations or --add-report")
         if not args.add_specialisations and (args.include_signature or args.write_matrices):
             parser.error("--include-signature and --write-matrices require --add-specialisations")
         if args.genome_id is not None and not args.genome_id.strip():
@@ -939,7 +1020,8 @@ def main(argv=None):
         if args.refresh_kegg:
             # The KEGG outputs are update() files, so forcing them keeps the old copy
             # until the replacement is validated; --keep-going tries both refreshes.
-            extra += ["--forcerun", "download_kegg_hierarchy", "download_kegg_modules", "--keep-going"]
+            extra += ["--forcerun", "download_kegg_hierarchy", "download_kegg_modules", "download_kegg_maps",
+                      "--keep-going"]
         returncode = run_workflow("download.smk", config, cores=1, slurm_args=slurm_args,
                                   config_dir=Path(args.database_dir) / ".kolach", extra_args=extra)
         if returncode != 0:
@@ -952,6 +1034,8 @@ def main(argv=None):
         try:
             if args.add_specialisations:
                 check_kegg_module_cache(args.database_dir)
+            if args.add_report:
+                check_kegg_maps_cache(args.database_dir)
             check_annotation_dependencies(config["databases"], args.add_specialisations,
                                           genome=bool(args.genome_fasta))
             # Duplicate IDs would only be rejected at the integrate step, after
@@ -1079,6 +1163,28 @@ def main(argv=None):
             )
         except (ValueError, OSError) as error:
             parser.exit(1, f"kolach compare: error: {error}\n")
+
+    elif args.command == "report":
+        from kolach.report import build_report
+
+        try:
+            path = build_report(args.annotation_dir, args.database_dir, args.output_file,
+                                genomes=args.genomes, gene_genome_map=args.gene_genome_map,
+                                genome_id=args.genome_id)
+        except (ValueError, OSError, KeyError) as error:
+            parser.exit(1, f"kolach report: error: {error}\n")
+        print(f"[kolach] Wrote pathway viewer to {path}")
+
+    elif args.command == "plot-genome":
+        from kolach.report import build_genome_plot
+
+        try:
+            path = build_genome_plot(args.annotation_dir, args.database_dir, args.output_file,
+                                     genomes=args.genomes, gene_genome_map=args.gene_genome_map,
+                                     genome_id=args.genome_id, gffs=args.gff, contigs=args.contigs)
+        except (ValueError, OSError, KeyError) as error:
+            parser.exit(1, f"kolach plot-genome: error: {error}\n")
+        print(f"[kolach] Wrote genome plot to {path}")
 
     elif args.command == "pathway":
         from kolach.pathways import annotate_pathways

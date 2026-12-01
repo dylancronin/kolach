@@ -194,6 +194,28 @@ def load_rules(reactions_file=None, pathways_file=None) -> list[PathwayRule]:
     return rules
 
 
+def route_score(rule: PathwayRule, route, features: set[str]) -> tuple[float, float, tuple[str, ...]]:
+    """(reaction coverage, KO coverage, KOs counted as required) of one route.
+
+    Reaction coverage is reactions with any KO / reactions. KO coverage is
+    found / required KOs over *all* the route's reactions, choosing the
+    alternatives with the highest ratio.
+    """
+    observed = [bool(expression_tokens(rule.reactions[r]) & features) for r in route]
+    reaction_coverage = sum(observed) / len(route)
+    # Keep only distinct (found, required) totals rather than enumerating
+    # every combination of enzyme alternatives across reactions.
+    counts = {(0, 0): ()}
+    for reaction in route:
+        counts = _add_counts(counts, reaction_counts(rule.reactions[reaction], features))
+    (found, total), required = max(counts.items(), key=lambda item: (item[0][0] / item[0][1], item[0][0]))
+    return reaction_coverage, found / total, required
+
+
+def route_passes_thresholds(reaction_coverage, ko_coverage, reaction_threshold=0.7, ko_threshold=0.6) -> bool:
+    return reaction_coverage > 0 and reaction_coverage >= reaction_threshold and ko_coverage >= ko_threshold
+
+
 def evaluate_pathway(rule: PathwayRule, features: set[str],
                      reaction_threshold=0.7, ko_threshold=0.6) -> dict:
     """Score one genome/pathway on its best route.
@@ -209,18 +231,8 @@ def evaluate_pathway(rule: PathwayRule, features: set[str],
     """
     best_key = None
     for route in rule.routes:
-        observed = [bool(expression_tokens(rule.reactions[r]) & features) for r in route]
-        route_reaction_coverage = sum(observed) / len(route)
-        # Keep only distinct (found, required) totals rather than enumerating
-        # every combination of enzyme alternatives across reactions.
-        counts = {(0, 0): ()}
-        for reaction in route:
-            counts = _add_counts(counts, reaction_counts(rule.reactions[reaction], features))
-        (found, total), route_required = max(
-            counts.items(), key=lambda item: (item[0][0] / item[0][1], item[0][0]))
-        route_ko_coverage = found / total
-        passes = (route_reaction_coverage > 0 and route_reaction_coverage >= reaction_threshold
-                  and route_ko_coverage >= ko_threshold)
+        route_reaction_coverage, route_ko_coverage, route_required = route_score(rule, route, features)
+        passes = route_passes_thresholds(route_reaction_coverage, route_ko_coverage, reaction_threshold, ko_threshold)
         key = (passes, route_ko_coverage, route_reaction_coverage)
         if best_key is None or key > best_key:
             best_key, best_route, best_required = key, route, route_required

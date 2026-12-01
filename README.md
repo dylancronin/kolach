@@ -74,9 +74,9 @@ kolach download --database-dir /path/to/databases --databases kofam deepkoala eg
 
 Optional download flags:
 - `--deepkoala-release`: Model release tag (`latest` or release tag like `202608`, default: `latest`). `latest` is resolved against GenomeNet on every run, so re-running the download picks up newly published models.
-- `--refresh-kegg`: re-download the KEGG Orthology hierarchy and module cache even if present. With no `--databases`, only these two files are fetched. A failed refresh keeps the existing files. Use it also to repair an empty or corrupt `ko00001.json`, which an ordinary download treats as present.
+- `--refresh-kegg`: re-download the KEGG Orthology hierarchy, module cache and map cache even if present. With no `--databases`, only these three files are fetched. A failed refresh keeps the existing files. Use it also to repair an empty or corrupt `ko00001.json`, which an ordinary download treats as present, or to add `kegg_maps.json` to a database directory downloaded before the pathway viewer existed.
 
-The KEGG Orthology hierarchy (`ko00001.json`) used by `--add-pathways` and the KEGG module cache (`kegg_modules.json`) used by `--add-specialisations` are downloaded alongside the selected databases when missing, so annotation runs do not need network access. Existing copies are reused; refresh them with:
+The KEGG Orthology hierarchy (`ko00001.json`) used by `--add-pathways`, the KEGG module cache (`kegg_modules.json`) used by `--add-specialisations` and the KEGG map cache (`kegg_maps.json`, about 20 MB, a few minutes to fetch) used by `kolach report` are downloaded alongside the selected databases when missing, so annotation runs do not need network access. Existing copies are reused; refresh them with:
 
 ```bash
 kolach download --database-dir /path/to/databases --refresh-kegg
@@ -117,7 +117,7 @@ When every genome has finished, `kolach` writes combined tables to `--output-dir
 
 #### Run manifest
 
-When the workflow succeeds, `annotate` writes `kolach_run.json` to `--output-dir`. It records the kolach version, the command line and workflow settings, the path and SHA-256 of each input FASTA, the databases used (each download manifest; KOfam `ko_list` SHA-256; the eggNOG database version; the DeepKOALA release and model; the dbCAN, GraftM and KEGG module caches when used), the versions of the packages and executables the run called, and the SHA-256 of each main output. Large database files (KOfam profiles, eggNOG and DIAMOND databases) are recorded by size and modification time rather than hashed. The manifest is deleted when a run starts and rewritten only on success, so if it is present, it describes the outputs next to it.
+When the workflow succeeds, `annotate` writes `kolach_run.json` to `--output-dir`. It records the kolach version, the command line and workflow settings, the path and SHA-256 of each input FASTA, the databases used (each download manifest; KOfam `ko_list` SHA-256; the eggNOG database version; the DeepKOALA release and model; the dbCAN, GraftM, KEGG module and KEGG map caches when used), the versions of the packages and executables the run called, and the SHA-256 of each main output. Large database files (KOfam profiles, eggNOG and DIAMOND databases) are recorded by size and modification time rather than hashed. The manifest is deleted when a run starts and rewritten only on success, so if it is present, it describes the outputs next to it.
 
 A gzipped protein FASTA is decompressed to a temporary `input_proteins.faa` in the output directory (in `genomes/<genome>/` with several genomes), which the tools read and which is deleted when they finish.
 
@@ -136,6 +136,7 @@ Key options:
 - `--skip-bitscore-heuristic`: Disable the KOfam sub-threshold rescue heuristic.
 - `--heuristic-bitscore-fraction`: Fraction of the KOfam profile threshold used to rescue below-threshold hits (default: `0.75`).
 - `--heuristic-e-value`: Maximum E-value for KOfam hit rescue consideration (default: `1e-5`).
+- `--add-report`: Write `kolach_pathways.html`, the interactive KEGG map viewer (see [Browsing KEGG Pathway Maps](#6-browsing-kegg-pathway-maps)); with several genomes, one viewer covers them all.
 
 ### 3. Standalone Table Integration
 
@@ -236,7 +237,47 @@ Statistics (as in anvi'o's `anvi-script-enrichment-stats`):
 - `associated_groups` lists the groups in which the feature's frequency is higher than across all compared genomes (anvi'o's `get_enriched_groups`; `-` if none). anvi'o's across-genomes program instead lists every group in which the feature occurs.
 - kolach computes the score statistic exactly. R's `glm` stops iterating at a tolerance of 1e-8, so anvi'o's scores can differ from kolach's by a few 1e-4 (relative), and very small p-values by up to about 1e-2 (relative). With a tighter tolerance, R gives kolach's values. Rows with equal scores are ordered by feature ID. `tests/compare_validation/` compares the two implementations.
 
+### 6. Browsing KEGG Pathway Maps
+
+`kolach report` writes `kolach_pathways.html`, a single self-contained page (no internet needed to open it) for browsing every KEGG reference map with a run's calls. Add `--add-report` to `annotate` to write it at the end of the run, or build it from a finished output directory:
+
+```bash
+kolach report --annotation-dir kolach_output --database-dir /path/to/databases
+```
+
+- **Index:** four tabs. *KEGG maps* lists every map with the number of KO boxes that are accepted, alternative-only and not called, coverage, and (with `--add-specialisations`) how many of the map's KEGG modules are complete. *KEGG modules* lists every module with its completeness call, reaction, KO and strict step coverage, and accepted KOs. *EMERGE pathways* lists the 55 pathways that `--add-specialisations` scores (nitrogen, sulfur, carbon and phosphorus redox, fermentations, sugar degradation, methanogenesis, carbon fixation and others) with each genome's call, coverages and signature, above the genome's specialisation, nitrogen and sulfur labels. *dbCAN CAZymes* (runs annotated with dbCAN) lists the CAZy substrates (whether any gene carries a family;EC pair of the substrate's DRAM2 rules, as `--add-specialisations` calls them; polymer substrates count toward the generalist and macromolecule-degrader labels) and, under a second switch, every CAZyme family with its gene count, class and dbCAN-sub substrates. Search by map, module or pathway name or ID, KO, gene symbol, EC number, gene ID or compound; filter by class or coverage; sort any column.
+- **Map:** KO boxes (reaction lines on global and overview maps) are green when some gene's `accepted_ko` is one of the box's KOs, orange when one is only in `alternative_kos`, and grey otherwise. A dashed outline marks a box with only below-threshold tool hits. Two layouts:
+  - *Untangled* (default for standard maps) redraws the map as a layered graph without crossing clutter. Metabolic maps become compounds joined by their reactions, with the KO boxes that catalyse the same reaction stacked together; compounds used by many reactions are repeated, as on KEGG's own maps. Maps without reactions (signalling, two-component systems) use KEGG's relations: arrows activate or express, bars inhibit, dashed lines are indirect, and +p and similar mark modifications; complexes are drawn as groups. Each connected part is laid out on its own and packed into a block; entries with no connection and the linked maps are listed below.
+  - *KEGG positions* keeps KEGG's coordinates. Compound names are placed where they overlap the fewest boxes.
+
+  Every label is written in full: untangled boxes grow and wrap to fit their names, and fixed-size KEGG boxes shrink the font and wrap (a box that stands for several KOs shows the first name and "+N"). Pan and zoom, label boxes by EC, KO or gene symbol, and click a map link to open that map.
+- **Module diagram:** each KEGG module can be opened on its own (from the module index, a map's Modules tab, or `#module=M00001`). Its steps are drawn in order, joined by the compounds KEGG lists for their reactions. Inside a step, alternatives are stacked and complex subunits sit side by side, each KO coloured like the map boxes; optional subunits are dashed. Each step shows whether accepted KOs satisfy it, and the side panel gives kolach's completeness call, coverages against the thresholds, and the maps that contain the module. Clicking a KO shows its genes and evidence.
+- **EMERGE pathway diagram:** each pathway opens on its own (`#sp=nitrogen_redox-denitrification`). Its numbered reactions are joined along the pathway's routes (a long single route wraps into rows); inside a reaction, alternative enzymes are stacked and required subunits sit side by side. A KO or marker is green when the pathway was scored with it, orange when it is only an alternative call, and dashed when the genome has a call that was not counted (an ambiguous KO that GraftM did not refine to this marker, or one a GraftM placement excluded). Reactions with any feature are ticked, the reported route is outlined, and the side panel gives the call, reaction and KO coverage against the thresholds, the signature, every route's coverages, and the missing features. Clicking a marker such as narG (K003700) shows the GraftM placements of the genome's K00370 genes. When the run has no specialisation step, the report scores the pathways from the accepted KOs alone (no GraftM refinements) and says so. A run table made by an earlier kolach version whose calls these rules no longer reproduce is flagged; its calls are shown as written.
+- **CAZy substrate and family views:** a substrate (`#cz=CAZy-Cellulose`) shows each of its DRAM2 rules as a block of family;EC pairs: green when a gene carries the pair, dashed when the family is present only with another EC. A family (`#fam=GH13`) is drawn left to right from the family through the ECs it is paired with to the substrates whose rules use each pair. Clicking a pair lists the genes behind it with their dbCAN families, methods (HMMER, DIAMOND, dbCAN-sub), family;EC pairs, dbCAN-sub substrate and accepted KO. Substrates are called by the report with kolach's rules, so runs without `--add-specialisations` get them too; if the run's `kolach_cazy_substrates.tsv` disagrees (older rules), the page says so. KO gene cards elsewhere link to the gene's dbCAN families.
+- **Details:** clicking a box lists its KOs and, for each, the genes behind the call with their consensus level and every tool hit (bit score or DeepKOALA probability against its cut-off, E-value, and status). The Modules tab shows each linked module's reaction and KO coverage against the completeness thresholds, strict step completeness, the module definition with present KOs coloured, and outlines the module's KOs on the map.
+- **Several genomes:** a multi-genome run's report has a genome selector, and each box's details show the KO's status in the other genomes. `--genomes` limits the report to some of them. Standalone reports reuse genome assignments saved by `annotate`. Use `--gene-genome-map` or `--genome-id` to override them.
+- The URL keeps the view (`#map=ko00010&g=bin1&entry=18`, `#module=M00009&ko=K01647`, `#sp=Calvin_Benson-all&ko=K01601`, `#cz=CAZy-Cellulose&pair=GH8;EC:3.2.1.4`, `#fam=GH13`, `&layout=kegg`, `&labels=ko`), so a link opens the same view. `&bare=1` shows only the drawing, for figures.
+
+The map cache holds geometry, KEGG relations and module reaction/compound lists only; no KEGG map images are downloaded. The page includes [dagre](https://github.com/dagrejs/dagre) 0.8.5 (MIT) for the layered layouts (`src/kolach/report_data/THIRD_PARTY_LICENSES.txt`). Box colours follow the rule KEGG Mapper and anvi'o's `anvi-draw-kegg-pathways` use (a box is coloured when any of its KOs is present). `tests/pathway_viewer_validation/` checks every box of every map against anvi'o's drawings of the same calls.
+
 ---
+
+### 7. Circular Genome Plot
+
+`kolach plot-genome` draws each genome as a circle of its contigs and labels the general functions encoded on them: the genes of called EMERGE pathways, grouped into eight categories (nitrogen cycling, sulfur cycling, carbon fixation, methane metabolism, fermentation and acetogenesis, sugar degradation, polysaccharide degradation from called CAZy substrates, and other functions such as chemotaxis, flagella and phosphorus redox). It writes `kolach_genome_plot.html`, a self-contained page with a genome selector and SVG/PNG download for figures.
+
+```bash
+# Runs started from genomes (--genome-fasta) already have gene positions:
+kolach plot-genome --annotation-dir kolach_output --database-dir /path/to/databases
+# Runs started from proteins need the genes' GFF (and, for exact lengths and GC, the contigs):
+kolach plot-genome -a kolach_output -D /path/to/databases --gff genes.gff --contigs scaffolds.fna
+```
+
+- **Rings, outside in:** contigs (largest first, with a scale and names on large contigs), one lane per function category with a mark for each gene, gene density, and GC content against the genome mean (with `--contigs`).
+- **Labels:** each label is a cluster of neighbouring genes of one category, naming its pathways, gene symbols and position (`Nitrate reduction · narG narH · contig 0 618 kb`). Each category's cluster gap widens, most crowded category first, until the chosen number of labels (16 to 60, default 24) remains; in fragmented assemblies a cluster can span neighbouring contigs. Labels are never cut short.
+- **Interaction:** hover for a gene or cluster summary; click for its genes, KOs, dbCAN families and pathways (which open the pathway or substrate views). Switches show all EMERGE pathways with features instead of called ones, and hide CAZy substrates. The side panel lists every category's gene and cluster counts and every plotted gene.
+- `--gff` takes one or more GFF3 files (Prodigal's, or another caller's such as DRAM's `genes.gff`); genes are matched by their `ID` attribute or Prodigal's `<contig>_<n>` names, with or without a multi-genome run's `<genome>__` prefix. `--contigs` takes contig FASTA files. `--database-dir` is optional and only adds gene symbols. `--genomes`, `--genome-id` and `--gene-genome-map` work as for `kolach report`.
+- When genomes share gene or contig IDs, name each genome's GFF and FASTA after that genome or put them in a genome-named folder. Give a pooled file a distinct name and use IDs that identify its genomes unambiguously.
 
 ## Consensus & Integration Workflow
 
