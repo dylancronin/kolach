@@ -97,9 +97,9 @@ if "eggnog" in SELECTED_DBS:
     include: "rules/annotate_eggnog.smk"
 
 if targets:
-    include: "rules/integrate.smk"
+    include: "rules/integrate_annotations.smk"
     if ADD_PATHWAYS:
-        include: "rules/pathway.smk"
+        include: "rules/annotate_pathways.smk"
     run_targets = targets + supplementary_targets + [f"{RUN_DIR}/kolach_annotations.tsv",
                                                      f"{RUN_DIR}/kolach_evidence.tsv"]
     if ADD_SPECIALISATIONS:
@@ -107,14 +107,14 @@ if targets:
             raise ValueError("add_specialisations requires dbcan in databases (CAZy substrate evidence)")
         GRAFTM_DIR = str(DB_DIR / "graftm")
         include: "rules/annotate_graftm.smk"
-        include: "rules/specialise.smk"
+        include: "rules/specialise_genomes.smk"
         run_targets += [f"{RUN_DIR}/{filename}" for filename in SPECIALISATION_FILES]
     all_targets = per_genome(run_targets)
     if MULTI_GENOME:
         include: "rules/combine_genomes.smk"
         all_targets += COMBINED_FILES
     if ADD_REPORT:
-        include: "rules/report.smk"
+        include: "rules/build_report.smk"
         all_targets.append(f"{OUTDIR}/{REPORT_FILE}")
 else:
     all_targets = []

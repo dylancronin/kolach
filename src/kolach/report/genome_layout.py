@@ -15,7 +15,7 @@ import gzip
 from pathlib import Path
 import re
 
-from kolach.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, GENOMES_DIR, genome_name
+from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, GENOMES_DIR, genome_name
 
 PRODIGAL_GFF = "prodigal_genes.gff"
 PRODIGAL_ID = re.compile(r"\d+_(\d+)")

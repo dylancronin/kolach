@@ -1,4 +1,4 @@
-"""Tests for kolach.compare (functional enrichment across groups of genomes)."""
+"""Tests for kolach.analysis.compare (functional enrichment across groups of genomes)."""
 import contextlib
 import csv
 import hashlib
@@ -13,7 +13,7 @@ import numpy as np
 from scipy.stats import chi2_contingency
 
 from kolach import cli
-from kolach.compare import (
+from kolach.analysis.compare import (
     UNGROUPED, assign_groups, compare_groups, kegg_pathways, occurrence_rows, r_seq, rao_score_test,
     read_genome_features, read_groups, smoothing_spline_df, storey_qvalues,
 )
@@ -392,7 +392,7 @@ class TestCompareCommand(unittest.TestCase):
 
     def test_pathway_feature_uses_cached_hierarchy(self):
         (self.tmp / "ko00001.json").write_text(json.dumps(HIERARCHY), encoding="utf-8")
-        with mock.patch("kolach.pathways.download_kegg_hierarchy") as download:
+        with mock.patch("kolach.kegg.pathways.download_kegg_hierarchy") as download:
             paths = compare_groups(self.table, self.groups, self.tmp / "out", features=("pathway",),
                                    database_dir=self.tmp, qlambda=0.5, verbose=False)
             download.assert_not_called()

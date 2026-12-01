@@ -1,4 +1,4 @@
-"""Input/output contracts of kolach.tables and the table readers built on it.
+"""Input/output contracts of kolach.utils.tables and the table readers built on it.
 
 Expected values are written out by hand from the historical csv-module
 behaviour (csv.DictReader / csv.writer), not produced by the code under test.
@@ -12,7 +12,8 @@ import unittest
 
 import polars as pl
 
-from kolach import compare, tables
+from kolach.analysis import compare
+from kolach.utils import tables
 from kolach.metabolism import cazy, specialise
 from kolach.metabolism.evaluate import read_tsv
 from kolach.methods import dbcan

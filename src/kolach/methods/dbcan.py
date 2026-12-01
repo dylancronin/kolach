@@ -15,8 +15,8 @@ import tempfile
 
 import polars as pl
 
-from kolach.download import download_atomic
-from kolach.tables import (
+from kolach.utils.download import download_atomic
+from kolach.utils.tables import (
     lookup, open_text, parse_distinct, parse_table, raise_first_problem, scan_table, write_records,
 )
 
@@ -397,7 +397,7 @@ def _clear_raw_outputs(published, sidecars=()):
 
 
 def annotate(args, output):
-    from kolach.integrate import read_fasta_ids
+    from kolach.analysis.integrate import read_fasta_ids
 
     fasta = Path(args.protein_fasta).expanduser().resolve()
     database = (Path(args.database_dir).expanduser().resolve() / "dbcan").resolve()

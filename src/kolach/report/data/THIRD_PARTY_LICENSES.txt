@@ -1,4 +1,4 @@
-Third-party code bundled in kolach_pathways.html (src/kolach/report_data/dagre-0.8.5.min.js,
+Third-party code bundled in kolach_pathways.html (src/kolach/report/data/dagre-0.8.5.min.js,
 the cdnjs build of dagre 0.8.5, which includes graphlib 2.1.8 and lodash 4.17).
 
 == dagre 0.8.5 (https://github.com/dagrejs/dagre) ==

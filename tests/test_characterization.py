@@ -1,4 +1,4 @@
-"""Characterization test suite for kolach.integrate.
+"""Characterization test suite for kolach.analysis.integrate.
 
 Covers consensus adjudication, multi-tool agreement/conflict, candidate rescue,
 eggNOG multi-KO disambiguation, FASTA ordering, score selection, definition
@@ -11,7 +11,7 @@ import unittest.mock
 
 import polars as pl
 
-from kolach.integrate import (
+from kolach.analysis.integrate import (
     integrate_annotations,
     parse_kos,
     format_kos,

@@ -14,7 +14,7 @@ rule predict_genes:
     # annotation tool downstream, although neither changes the predicted genes.
     run:
         from kolach.cli import check_gene_genome_map
-        from kolach.integrate import read_fasta_ids
+        from kolach.analysis.integrate import read_fasta_ids
 
         predict_genes(
             genome_fasta=input.genome,

@@ -27,21 +27,21 @@ from pathlib import Path
 import re
 
 from kolach import package_version
-from kolach.genomes import GENE_ID_SEPARATOR, GENE_MAP_FILE, GENOMES_DIR
-from kolach.kegg_maps import MAPS_CACHE, hierarchy_kos, load_kegg_maps
-from kolach.manifest import RUN_MANIFEST, sha256
+from kolach.run.genomes import GENE_ID_SEPARATOR, GENE_MAP_FILE, GENOMES_DIR
+from kolach.kegg.maps import MAPS_CACHE, hierarchy_kos, load_kegg_maps
+from kolach.run.manifest import RUN_MANIFEST, sha256
 from kolach.metabolism.evaluate import (
     DATA_DIR as RULES_DIR, evaluate_pathway, expression_tokens, load_rules, route_passes_thresholds, route_score,
 )
 from kolach.methods.graftm import MARKER_FEATURES
-from kolach.report_genome import genome_layout
+from kolach.report.genome_layout import genome_layout
 
 REPORT_FILE = "kolach_pathways.html"
 GENOME_PLOT_FILE = "kolach_genome_plot.html"
-TEMPLATE = Path(__file__).parent / "report_data" / "viewer.html"
+TEMPLATE = Path(__file__).parent / "data" / "viewer.html"
 DATA_PLACEHOLDER = "__KOLACH_REPORT_JSON__"
 # Layered graph layout for the untangled map and module views (MIT; see THIRD_PARTY_LICENSES.txt).
-DAGRE = Path(__file__).parent / "report_data" / "dagre-0.8.5.min.js"
+DAGRE = Path(__file__).parent / "data" / "dagre-0.8.5.min.js"
 DAGRE_PLACEHOLDER = "/*__DAGRE__*/"
 KO_TOKEN = re.compile(r"\bK\d{5}\b")
 MODULE_ID = re.compile(r"M\d{5}")
@@ -106,7 +106,7 @@ def _missing(value) -> bool:
 # ---------------------------------------------------------------------------
 
 def _rows(path, columns=None) -> list[dict]:
-    from kolach.tables import read_table
+    from kolach.utils.tables import read_table
 
     table = read_table(path)
     names = [name for name in (columns or table.columns) if name in table.columns]
@@ -372,7 +372,7 @@ def emerge_pathway_data(input_dir: Path, use: bool, metadata: dict, genome_names
     reproduces the run's call. Without the table, pathways are scored from the
     accepted KOs (no GraftM refinements).
     """
-    from kolach.tables import read_table
+    from kolach.utils.tables import read_table
 
     reactions_file, pathways_file = _rule_files(metadata if use else {})
     rules = load_rules(reactions_file, pathways_file)

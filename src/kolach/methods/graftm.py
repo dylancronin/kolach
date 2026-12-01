@@ -28,8 +28,8 @@ import tempfile
 
 import polars as pl
 
-from kolach.download import download_atomic
-from kolach.tables import (
+from kolach.utils.download import download_atomic
+from kolach.utils.tables import (
     check_shape, open_text, parse_table, read_table, scan_table, unique_values, write_records,
 )
 

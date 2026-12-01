@@ -15,7 +15,7 @@ from unittest.mock import patch
 import polars as pl
 from polars.testing import assert_frame_equal
 
-from kolach.integrate import integrate_annotations
+from kolach.analysis.integrate import integrate_annotations
 from kolach.methods import dbcan
 
 
@@ -371,7 +371,7 @@ class TestDbcan(unittest.TestCase):
         directory.mkdir()
         for name in [*dbcan.ASSETS, "manifest.json", ".download_complete"]:
             (directory / name).write_text("previous")
-        with patch("kolach.download.urlopen", side_effect=[BytesIO(b"new asset"), URLError("interrupted")]), \
+        with patch("kolach.utils.download.urlopen", side_effect=[BytesIO(b"new asset"), URLError("interrupted")]), \
                 patch.object(dbcan, "validate_database") as validate:
             with self.assertRaises(URLError):
                 dbcan.download_dbcan(directory)

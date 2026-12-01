@@ -22,7 +22,7 @@ import time
 from urllib.error import HTTPError
 import xml.etree.ElementTree as ET
 
-from kolach.download import set_default_permissions
+from kolach.utils.download import set_default_permissions
 
 MAPS_CACHE = "kegg_maps.json"
 # 2: KGML relations and KEGG module diagram data.
@@ -393,7 +393,7 @@ def download_kegg_maps(database_dir, force_download=False, verbose=True, kgml_di
     fetched from KEGG REST.
     """
     from kolach.metabolism.modules import KEGG_RATE_LIMIT_SECONDS, _fetch
-    from kolach.pathways import download_kegg_hierarchy
+    from kolach.kegg.pathways import download_kegg_hierarchy
 
     database_dir = Path(database_dir).expanduser().resolve()
     path = database_dir / MAPS_CACHE

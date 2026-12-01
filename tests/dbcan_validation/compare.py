@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from kolach.integrate import integrate_annotations, read_fasta_ids
+from kolach.analysis.integrate import integrate_annotations, read_fasta_ids
 from kolach.methods.dbcan import sha256
 
 ROOT = Path(__file__).resolve().parent

@@ -1,11 +1,11 @@
-"""Unit tests for kolach.pathways KEGG hierarchy parsing and pathway annotation."""
+"""Unit tests for kolach.kegg.pathways KEGG hierarchy parsing and pathway annotation."""
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from kolach.pathways import parse_kegg_hierarchy, annotate_pathways
+from kolach.kegg.pathways import parse_kegg_hierarchy, annotate_pathways
 
 
 class TestPathways(unittest.TestCase):
@@ -147,7 +147,7 @@ class TestPathways(unittest.TestCase):
         self.assertEqual(row1["kegg_brite_pathway"], "00010 Glycolysis / Gluconeogenesis")
 
     def test_is_valid_hierarchy_json(self):
-        from kolach.pathways import is_valid_hierarchy_json
+        from kolach.kegg.pathways import is_valid_hierarchy_json
 
         # Valid file
         self.assertTrue(is_valid_hierarchy_json(self.json_path))
@@ -195,7 +195,8 @@ class TestPathways(unittest.TestCase):
 
     def test_failed_download_leaves_no_partial_file(self):
         from unittest import mock
-        from kolach import download, pathways
+        from kolach.utils import download
+        from kolach.kegg import pathways
 
         db = self.tmp / "fresh_db"
 

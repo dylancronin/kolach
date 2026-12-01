@@ -8,7 +8,7 @@ On PowerShell, set `$env:PYTHONPATH = "src"` before running Python.
 The exhaustive suite takes a few minutes on the development machine.
 
 `reference/integrate_db5a5ce.py` is an unmodified snapshot of
-`src/kolach/integrate.py` at upstream commit
+`src/kolach/integrate.py` (now `src/kolach/analysis/integrate.py`) at upstream commit
 `db5a5ceb84c380d15dad18f77af1ae73d0d88643`.
 Its Git blob SHA is `e851aa8a9861e8bd44822f6f821bd90aadba3edc`.
 It is test-only and is excluded from the installed package by the existing

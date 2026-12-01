@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from kolach.compare import compare_groups, storey_qvalues
+from kolach.analysis.compare import compare_groups, storey_qvalues
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]

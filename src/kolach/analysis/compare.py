@@ -28,7 +28,7 @@ from scipy.stats import chi2
 from kolach import package_version
 from kolach.metabolism.modules import MODULE_ID
 from kolach.metabolism.specialise import parse_bool, parse_kos
-from kolach.tables import (
+from kolach.utils.tables import (
     check_shape, lookup, parse_distinct, parse_table, raise_first_problem, read_table, repeated_rows, scan_table, strip,
     write_table,
 )
@@ -454,7 +454,7 @@ def _require_complete_module_assessments(calls: pl.DataFrame, table) -> None:
 
 
 def _hierarchy_path(database_dir) -> Path:
-    from kolach.pathways import download_kegg_hierarchy, is_valid_hierarchy_json
+    from kolach.kegg.pathways import download_kegg_hierarchy, is_valid_hierarchy_json
 
     path = Path(database_dir) / "ko00001.json"
     return path if is_valid_hierarchy_json(path) else download_kegg_hierarchy(database_dir)

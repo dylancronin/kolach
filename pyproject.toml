@@ -34,7 +34,8 @@ kolach = "kolach.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"kolach" = ["workflows/*.smk", "workflows/rules/*.smk", "workflows/profiles/*/config.yaml", "report_data/*.html", "report_data/*.js", "report_data/*.txt"]
+"kolach" = ["workflows/*.smk", "workflows/rules/*.smk", "workflows/profiles/*/config.yaml"]
+"kolach.report" = ["data/*.html", "data/*.js", "data/*.txt"]
 "kolach.metabolism" = ["data/*.tsv", "data/*.json", "data/LICENSE.GPL-3.0", "data/dram_rules/*"]
 
 [tool.ruff]

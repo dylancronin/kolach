@@ -19,9 +19,9 @@ from pathlib import Path
 import re
 import shutil
 
-from kolach.kegg_maps import download_kegg_maps
+from kolach.kegg.maps import download_kegg_maps
 from kolach.metabolism.modules import evaluate_kegg_modules, load_kegg_modules, write_module_reports
-from kolach.report import build_report
+from kolach.report.viewer import build_report
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]

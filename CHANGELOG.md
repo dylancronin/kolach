@@ -33,6 +33,19 @@
 
 ### Changed
 
+- Source modules are grouped into subpackages: `kolach.analysis`
+  (`integrate`, `compare`), `kolach.kegg` (`maps`, formerly `kegg_maps`;
+  `pathways`), `kolach.report` (`viewer`, formerly `report`; `genome_layout`,
+  formerly `report_genome`; bundled `data/`), `kolach.run` (`genomes`,
+  `manifest`) and `kolach.utils` (`tables`, `download`). Python imports of
+  the old module paths must be updated; commands, flags and outputs are
+  unchanged. Workflow rule files are named after their rule
+  (`integrate_annotations.smk`, `annotate_pathways.smk`, `build_report.smk`,
+  `specialise_genomes.smk`). Rerunning `annotate --genome-fasta` in an
+  output directory made by an earlier version reruns gene prediction and
+  every tool after it once, because the `predict_genes` rule's code changed
+  (Snakemake reruns a rule whose code changed). `--add-report` also rebuilds
+  the report once. Results are the same.
 - A gzipped protein FASTA (`--protein-fasta proteins.faa.gz`) now works: it
   is decompressed once to `input_proteins.faa` in the output directory and
   every tool reads that. Before, DeepKOALA and the KOfam step failed on it.

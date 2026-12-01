@@ -14,8 +14,8 @@ import tempfile
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from kolach.download import download_atomic
-from kolach.tables import read_table, write_table
+from kolach.utils.download import download_atomic
+from kolach.utils.tables import read_table, write_table
 
 REFERENCE = "https://github.com/zhaoxi120/deepkoala"
 BASE_URL = "https://www.genome.jp/ftp/db/deepkoala/"

@@ -47,7 +47,7 @@ if targets or config.get("refresh_kegg"):
     # --add-report), fetched up front so the annotation workflow does not need network
     # access. `--refresh-kegg` alone fetches only these files (the CLI force-runs their rules).
     KEGG_HIERARCHY = str(DB_DIR / "ko00001.json")
-    from kolach.kegg_maps import MAPS_CACHE
+    from kolach.kegg.maps import MAPS_CACHE
     from kolach.metabolism.modules import MODULES_CACHE
 
     KEGG_MODULES = str(DB_DIR / MODULES_CACHE)

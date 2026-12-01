@@ -1,9 +1,9 @@
-"""Tests for kolach.genomes: input expansion, genome naming and protein combination."""
+"""Tests for kolach.run.genomes: input expansion, genome naming and protein combination."""
 from pathlib import Path
 import tempfile
 import unittest
 
-from kolach import genomes
+from kolach.run import genomes
 
 
 class TestInputs(unittest.TestCase):

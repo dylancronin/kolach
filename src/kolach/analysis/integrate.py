@@ -23,7 +23,7 @@ import polars as pl
 from kolach.methods.dbcan import (
     COMBINED_EVIDENCE_NAMES, SUMMARY_COLUMNS as DBCAN_SUMMARY_COLUMNS, read_evidence_table, read_summary_table,
 )
-from kolach.tables import PYTHON_WHITESPACE, lookup, open_text, write_text_table
+from kolach.utils.tables import PYTHON_WHITESPACE, lookup, open_text, write_text_table
 
 KO_PATTERN = r"K\d{5}"
 KO_REGEX = re.compile(rf"\b{KO_PATTERN}\b")

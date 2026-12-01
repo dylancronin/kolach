@@ -176,7 +176,7 @@ class TestWorkflowConfig(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(cli, "check_annotation_dependencies"), \
-                mock.patch("kolach.integrate.read_fasta_ids", return_value=["g1"]), \
+                mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
                 mock.patch.object(cli, "run_workflow", return_value=0) as run:
             base = ["annotate", "-p", "p.faa", "-D", tmp, "-d", "kofam"]
             with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
@@ -321,7 +321,7 @@ class TestMultiGenomeAnnotate(unittest.TestCase):
         run.assert_not_called()
 
     def test_successful_run_writes_manifest_and_failed_run_removes_it(self):
-        from kolach import manifest as manifest_module
+        from kolach.run import manifest as manifest_module
 
         restore = mock.patch.multiple(cli, remove_run_manifest=manifest_module.remove_run_manifest,
                                       write_run_manifest=manifest_module.write_run_manifest)
@@ -427,7 +427,7 @@ class TestDatabaseDetection(unittest.TestCase):
             # An explicit --databases still wins.
             self.assertEqual(cli.annotate_config(parse(*args, "-d", "kofam"))["databases"], ["kofam"])
             with mock.patch.object(cli, "check_annotation_dependencies") as deps, \
-                    mock.patch("kolach.integrate.read_fasta_ids", return_value=["g1"]), \
+                    mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
                     mock.patch.object(cli, "run_workflow", return_value=0) as run, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 cli.main(args)
@@ -451,7 +451,7 @@ class TestSlurmExecutor(unittest.TestCase):
     def run_main(self, argv):
         """Run cli.main with the workflow mocked; return (run_workflow mock, stderr)."""
         with mock.patch.object(cli, "check_annotation_dependencies"), \
-                mock.patch("kolach.integrate.read_fasta_ids", return_value=["g1"]), \
+                mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
                 mock.patch.object(cli, "run_workflow", return_value=0) as run, \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             cli.main(argv)
