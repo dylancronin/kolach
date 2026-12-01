@@ -667,9 +667,11 @@ else:
             fasta = work / "001.faa"
             fasta.write_text(">001\nMAAA\n")
             out = work / "results"
-            out.mkdir()
+            (out / "annotations").mkdir(parents=True)
+            metabolism = out / "metabolism"
+            summaries = metabolism / "specialisations"
             # Captured KOfam call: the shared pmoA/amoA KO, later refined by GraftM.
-            (out / "kofam_annotations.tsv").write_text(
+            (out / "annotations/kofam_annotations.tsv").write_text(
                 "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\n"
                 "001\tK10944\tthreshold\t150\t1e-20\t100\tfull\n")
             env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
@@ -685,29 +687,29 @@ else:
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
             run()
-            with open(out / "kolach_graftm_markers.tsv") as handle:
+            with open(out / "annotations/graftm/kolach_graftm_markers.tsv") as handle:
                 markers = list(csv.DictReader(handle, delimiter="\t"))
             self.assertEqual([(m["gene_id"], m["marker"], m["status"]) for m in markers], [("001", "pmoA", "refined")])
-            names, product = read_product(out / "kolach_product_refined.tsv")
+            names, product = read_product(summaries / "kolach_product_refined.tsv")
             self.assertEqual(list(product), ["001"])  # Genome named after the FASTA.
             self.assertTrue(product["001"]["CAZy-Starch_glycogen"])
             # The fixture's GH5;EC:3.2.1.4 domain is not in any DRAM2 substrate rule.
             self.assertFalse(product["001"]["CAZy-Cellulose"])
-            pathways = (out / "kolach_metabolic_pathways.tsv").read_text()
+            pathways = (metabolism / "kolach_metabolic_pathways.tsv").read_text()
             self.assertIn("K109440", pathways)
-            metadata = json.loads((out / "kolach_specialisation_metadata.json").read_text())
+            metadata = json.loads((summaries / "kolach_specialisation_metadata.json").read_text())
             self.assertEqual(metadata["genome_id"], "001")
             self.assertEqual(metadata["graftm_bundle"], {"bundle_version": "test"})
-            self.assertTrue((out / "kolach_cazy_substrates.tsv").is_file())
-            modules = out / "kolach_kegg_modules.tsv"
-            matrix = out / "kolach_kegg_module_matrix.tsv"
+            self.assertTrue((metabolism / "kolach_cazy_substrates.tsv").is_file())
+            modules = metabolism / "kegg/kolach_kegg_modules.tsv"
+            matrix = metabolism / "kegg/kolach_kegg_module_matrix.tsv"
             with modules.open(newline="") as handle:
                 rows = list(csv.DictReader(handle, delimiter="\t"))
             self.assertEqual([(row["module_id"], row["called"]) for row in rows], [("M00001", "True")])
             self.assertFalse(matrix.exists())
-            stamp = (out / "kolach_specialisations.tsv").stat().st_mtime_ns
+            stamp = (summaries / "kolach_specialisations.tsv").stat().st_mtime_ns
             run()
-            self.assertEqual((out / "kolach_specialisations.tsv").stat().st_mtime_ns, stamp)
+            self.assertEqual((summaries / "kolach_specialisations.tsv").stat().st_mtime_ns, stamp)
             run(["-U", "-W"])
             self.assertEqual(matrix.read_text(), "genome\tM00001\tM00002\n001\tTrue\tTrue\n")
 
@@ -717,16 +719,17 @@ else:
                 env=env, cwd=work, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for name in (modules.name, matrix.name, "kolach_product_refined.tsv", "kolach_specialisations.tsv",
-                         "kolach_metabolic_pathways.tsv", "kolach_specialisation_assessment.tsv", "kolach_cazy_substrates.tsv"):
-                self.assertEqual((out / name).read_bytes(), (rerun / name).read_bytes(), name)
+            for path in (modules, matrix, summaries / "kolach_product_refined.tsv",
+                         summaries / "kolach_specialisations.tsv", summaries / "kolach_specialisation_assessment.tsv",
+                         metabolism / "kolach_metabolic_pathways.tsv", metabolism / "kolach_cazy_substrates.tsv"):
+                self.assertEqual(path.read_bytes(), (rerun / path.name).read_bytes(), path.name)
 
             module_records["M00001"] = module_record("K00001")
             write_fixture_cache(database, module_records)
             run(["-U", "-W"])
             self.assertEqual(matrix.read_text(), "genome\tM00001\tM00002\n001\tFalse\tFalse\n")
             run(["--genome-id", "002"])  # Changed grouping regenerates the reports.
-            self.assertEqual(list(read_product(out / "kolach_product_refined.tsv")[1]), ["002"])
+            self.assertEqual(list(read_product(summaries / "kolach_product_refined.tsv")[1]), ["002"])
             self.assertFalse(matrix.exists())
             self.assertNotIn("M00002", modules.read_text())
 

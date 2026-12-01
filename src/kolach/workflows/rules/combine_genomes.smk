@@ -8,11 +8,11 @@ localrules: combine_genomes
 COMBINED_TABLES = list(GENE_TABLES)
 if ADD_SPECIALISATIONS:
     COMBINED_TABLES += [name for name in GENOME_TABLES if name in SPECIALISATION_FILES]
-COMBINED_FILES = [f"{OUTDIR}/{name}" for name in [*COMBINED_TABLES, GENE_MAP_FILE]]
+COMBINED_FILES = [combined_output(name) for name in [*COMBINED_TABLES, GENE_MAP_FILE]]
 
 rule combine_genomes:
     input:
-        tables=per_genome([f"{RUN_DIR}/{name}" for name in COMBINED_TABLES])
+        tables=per_genome([run_output(name) for name in COMBINED_TABLES])
     output:
         COMBINED_FILES
     params:
@@ -20,4 +20,4 @@ rule combine_genomes:
         names=list(GENOMES)
     run:
         combine_genomes(params.names, [f"{OUTDIR}/genomes/{name}" for name in params.names], OUTDIR,
-                        COMBINED_TABLES)
+                        COMBINED_TABLES, organized=True)

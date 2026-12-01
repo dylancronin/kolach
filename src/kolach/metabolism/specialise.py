@@ -15,6 +15,7 @@ import warnings
 import polars as pl
 
 from kolach.methods.graftm import MARKER_FEATURES, PLACEMENTS_FILE
+from kolach.run.layout import ANNOTATIONS, annotation_directory, output_path, read_path
 from kolach.utils.tables import (
     lookup, parse_distinct, raise_first_problem, read_table, repeated_rows, require_columns, write_records,
 )
@@ -345,9 +346,9 @@ def _module_cache(annotation_table, database_dir) -> Path | None:
     if database_dir is not None:
         return Path(database_dir).expanduser().resolve() / MODULES_CACHE
     annotation_table = Path(annotation_table)
-    if annotation_table.name != "kolach_annotations.tsv":
+    if annotation_table.name != ANNOTATIONS:
         return None
-    metadata_path = annotation_table.with_name("kolach_specialisation_metadata.json")
+    metadata_path = read_path(annotation_directory(annotation_table), "kolach_specialisation_metadata.json")
     if not metadata_path.is_file():
         return None
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -370,7 +371,7 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
                cazy_from_dbcan=False, product_table=None, cazy_product=None,
                reaction_threshold=0.7, ko_threshold=0.6, reactions_file=None,
                pathways_file=None, graftm_manifest=None, graftm_bundle=None, database_dir=None,
-               include_signature=False, write_matrices=False) -> dict[str, Path]:
+               include_signature=False, write_matrices=False, organized=False) -> dict[str, Path]:
     """Run genome-level analysis offline, using a KEGG module cache when supplied.
 
     `kolach annotate --add-specialisations` supplies `markers` (the GraftM table)
@@ -489,8 +490,7 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
 
     # 5. Write legacy schemas separately from explanations and reproducibility data.
     out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    paths = {name: out / filename for name, filename in {
+    paths = {name: output_path(out, filename, organized=organized) for name, filename in {
         "product": "kolach_product_refined.tsv",
         "specialisations": "kolach_specialisations.tsv",
         "pathways": "kolach_metabolic_pathways.tsv",
@@ -498,6 +498,8 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
         "metadata": "kolach_specialisation_metadata.json",
         "cazy": "kolach_cazy_substrates.tsv",
     }.items()}
+    for parent in {path.parent for path in paths.values()}:
+        parent.mkdir(parents=True, exist_ok=True)
     write_tsv(paths["product"], ["genome", *pathway_names],
               [{"genome": genome, **calls} for genome, calls in products.items()])
     write_tsv(paths["specialisations"], SPECIALISATION_COLUMNS, specialisations)
@@ -532,15 +534,17 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
         "inputs": {name: {"path": str(Path(path).resolve()), "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
                    for name, path in {**inputs, **rule_inputs}.items() if path is not None},
     })
+    modules_path = output_path(out, MODULES_TABLE, organized=organized)
     if module_cache is not None:
-        paths.update(write_module_reports(out, module_rows, genomes, write_matrices))
+        modules_path.parent.mkdir(parents=True, exist_ok=True)
+        paths.update(write_module_reports(modules_path.parent, module_rows, genomes, write_matrices))
         provenance["kegg_modules"] = {
             "path": str(module_cache), "sha256": module_digest,
             "include_signature": include_signature, "write_matrices": write_matrices,
         }
     paths["metadata"].write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
     if module_cache is None:
-        (out / MODULES_TABLE).unlink(missing_ok=True)
+        modules_path.unlink(missing_ok=True)
     if module_cache is None or not write_matrices:
-        (out / MODULES_MATRIX).unlink(missing_ok=True)
+        output_path(out, MODULES_MATRIX, organized=organized).unlink(missing_ok=True)
     return paths

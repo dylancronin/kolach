@@ -1,6 +1,7 @@
 from kolach.metabolism.specialise import specialise
 from kolach.metabolism.evaluate import DATA_DIR
 from kolach.metabolism.modules import MODULES_CACHE, MODULES_MATRIX, MODULES_TABLE
+from kolach.run.layout import annotation_directory
 
 INCLUDE_SIGNATURE = str(config.get("include_signature", False)).lower() in ("true", "1", "yes")
 WRITE_MATRICES = str(config.get("write_matrices", False)).lower() in ("true", "1", "yes")
@@ -27,14 +28,14 @@ localrules: specialise_genomes
 
 rule specialise_genomes:
     input:
-        annotations=f"{RUN_DIR}/kolach_annotations.tsv",
-        markers=f"{RUN_DIR}/kolach_graftm_markers.tsv",
+        annotations=run_output("kolach_annotations.tsv"),
+        markers=run_output("kolach_graftm_markers.tsv"),
         genome_map=[GENE_GENOME_MAP] if GENE_GENOME_MAP else [],
         graftm_manifest=f"{GRAFTM_DIR}/manifest.json",
         kegg_modules=str(DB_DIR / MODULES_CACHE),
         rules=SPECIALISATION_RULES
     output:
-        [f"{RUN_DIR}/{filename}" for filename in SPECIALISATION_FILES]
+        [run_output(filename) for filename in SPECIALISATION_FILES]
     params:
         # Config used only inside run is invisible to Snakemake's change tracking.
         # Several genomes: each genome's run is specialised on its own, as that genome.
@@ -45,7 +46,8 @@ rule specialise_genomes:
         write_matrices=WRITE_MATRICES
     run:
         specialise(
-            input.annotations, str(Path(input.annotations).parent),
+            input.annotations, annotation_directory(input.annotations),
+            organized=True,
             genome_id=params.genome_id,
             gene_genome_map=params.genome_map,
             markers=input.markers,

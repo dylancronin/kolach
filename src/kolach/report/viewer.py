@@ -29,12 +29,13 @@ import re
 from kolach import package_version
 from kolach.run.genomes import GENE_ID_SEPARATOR, GENE_MAP_FILE, GENOMES_DIR
 from kolach.kegg.maps import MAPS_CACHE, hierarchy_kos, load_kegg_maps
+from kolach.run.layout import ANNOTATIONS, output_path, read_path
 from kolach.run.manifest import RUN_MANIFEST, sha256
 from kolach.metabolism.evaluate import (
     DATA_DIR as RULES_DIR, evaluate_pathway, expression_tokens, load_rules, route_passes_thresholds, route_score,
 )
 from kolach.methods.graftm import MARKER_FEATURES
-from kolach.report.genome_layout import genome_layout
+from kolach.report.genome_layout import PRODIGAL_GFF, genome_layout
 
 REPORT_FILE = "kolach_pathways.html"
 GENOME_PLOT_FILE = "kolach_genome_plot.html"
@@ -125,10 +126,10 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
     """Select metadata and marker sources whose specialisation belongs to this annotation."""
     if specialisation is False:
         return False, {}, []
-    root_metadata = input_dir / SPECIALISATION_METADATA
+    root_metadata = read_path(input_dir, SPECIALISATION_METADATA)
     inputs = manifest.get("inputs") or []
     names = {entry["genome"] for entry in inputs if isinstance(entry, dict) and entry.get("genome")}
-    local_map = input_dir / GENE_MAP_FILE
+    local_map = read_path(input_dir, GENE_MAP_FILE)
     if not names and local_map.is_file():
         rows = _rows(local_map, ["gene_id", "genome", "source_gene_id"])
         if rows and "source_gene_id" in rows[0] and set(gene_ids) <= {row["gene_id"] for row in rows}:
@@ -144,23 +145,23 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
             return False, {}, []
     if dirs == nested:
         outputs = manifest.get("outputs") or {}
-        for name in ("kolach_annotations.tsv", GENE_MAP_FILE):
-            expected = (outputs.get(name) or {}).get("sha256")
-            path = input_dir / name
+        for name in (ANNOTATIONS, GENE_MAP_FILE):
+            path = read_path(input_dir, name)
+            expected = (outputs.get(path.relative_to(input_dir).as_posix()) or {}).get("sha256")
             if expected and (not path.is_file() or sha256(path) != expected):
                 return False, {}, []
 
     metadata, markers = {}, []
     for directory in dirs:
-        record = root if directory == input_dir else _json_object(directory / SPECIALISATION_METADATA)
+        record = root if directory == input_dir else _json_object(read_path(directory, SPECIALISATION_METADATA))
         expected = ((record.get("inputs") or {}).get("annotations") or {}).get("sha256")
-        annotations = directory / "kolach_annotations.tsv"
+        annotations = read_path(directory, ANNOTATIONS)
         if expected and (not annotations.is_file() or sha256(annotations) != expected):
             return False, {}, []
         if not metadata:
             metadata = record
         prefix = "" if directory == input_dir else directory.name + GENE_ID_SEPARATOR
-        markers.append((directory / MARKERS_TABLE, prefix))
+        markers.append((read_path(directory, MARKERS_TABLE), prefix))
     return True, metadata, markers
 
 
@@ -168,13 +169,13 @@ def _specialisation_groups_match(input_dir, genome_of, metadata, marker_sources)
     """Check the grouping that produced the tables against the grouping being displayed."""
     recorded = (metadata.get("inputs") or {}).get("genome_map") or {}
     if any(prefix for _, prefix in marker_sources):
-        path = input_dir / GENE_MAP_FILE
+        path = read_path(input_dir, GENE_MAP_FILE)
     elif recorded.get("path"):
         path = Path(recorded["path"])
     elif metadata.get("genome_column"):
         column = metadata["genome_column"]
         return genome_of == {row["gene_id"]: row.get(column)
-                             for row in _rows(input_dir / "kolach_annotations.tsv", ["gene_id", column])}
+                             for row in _rows(read_path(input_dir, ANNOTATIONS), ["gene_id", column])}
     elif metadata.get("genome_id"):
         return set(genome_of.values()) == {str(metadata["genome_id"])}
     else:
@@ -202,11 +203,12 @@ def gene_genomes(input_dir: Path, gene_ids, modules_rows, metadata, gene_genome_
         elif settings.get("genome_id"):
             genome_id = settings["genome_id"]
         elif len(inputs) > 1:
-            map_path = input_dir / GENE_MAP_FILE
-            digest = (((manifest.get("outputs") or {}).get(GENE_MAP_FILE)) or {}).get("sha256")
+            map_path = read_path(input_dir, GENE_MAP_FILE)
+            record = (manifest.get("outputs") or {}).get(map_path.relative_to(input_dir).as_posix()) or {}
+            digest = record.get("sha256")
         else:
             recorded = ((metadata.get("inputs") or {}).get("genome_map") or {}).get("path")
-            local_map = input_dir / GENE_MAP_FILE
+            local_map = read_path(input_dir, GENE_MAP_FILE)
             if local_map.is_file() and not (recorded_name and "gene_genome_map" in manifest):
                 map_path = local_map
             elif recorded:
@@ -392,7 +394,7 @@ def emerge_pathway_data(input_dir: Path, use: bool, metadata: dict, genome_names
             "sig": row.get("signature_definition", "").strip(), "sign": row.get("signature_gene_name", "").strip(),
         }
 
-    table_path = input_dir / PATHWAYS_TABLE
+    table_path = read_path(input_dir, PATHWAYS_TABLE)
     table = _rows(table_path) if use and table_path.is_file() else []
     selected = set(genome_names)
     # Genomes of the table that the report does not cover (e.g. renamed with --genome-id).
@@ -444,7 +446,7 @@ def emerge_pathway_data(input_dir: Path, use: bool, metadata: dict, genome_names
         source = "accepted"
 
     labels = {}
-    labels_path = input_dir / LABELS_TABLE
+    labels_path = read_path(input_dir, LABELS_TABLE)
     if use and table and labels_path.is_file():
         for row in _rows(labels_path):
             if row.get("genome") in selected:
@@ -524,7 +526,7 @@ def cazy_data(input_dir: Path, use: bool, annotations: list, genome_of: dict, ge
             calls[genome][group] = [bool(found), found, sorted(matched)]
 
     stale = 0
-    table_path = input_dir / CAZY_TABLE
+    table_path = read_path(input_dir, CAZY_TABLE)
     if use and table_path.is_file():
         for row in _rows(table_path):
             call = calls.get(row.get("genome"), {}).get(row.get("substrate"))
@@ -559,7 +561,7 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
     or legacy tables with no metadata when the run manifest does not rule them out.
     """
     input_dir = Path(input_dir)
-    annotations_path = input_dir / "kolach_annotations.tsv"
+    annotations_path = read_path(input_dir, ANNOTATIONS)
     if not annotations_path.is_file():
         raise FileNotFoundError(f"{annotations_path} not found; run `kolach annotate` first")
     cache = load_kegg_maps(maps_cache) if maps_cache else {"maps": {}}
@@ -568,7 +570,7 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
 
     annotations = _rows(annotations_path, ["gene_id", "accepted_ko", "alternative_kos", "definition",
                                            "consensus_level", "evidence", *CAZY_FIELDS])
-    modules_path = input_dir / "kolach_kegg_modules.tsv"
+    modules_path = read_path(input_dir, "kolach_kegg_modules.tsv")
     manifest = _json_object(input_dir / RUN_MANIFEST)
     gene_ids = [row["gene_id"] for row in annotations]
     use, metadata, marker_sources = _specialisation_sources(input_dir, manifest, specialisation, gene_ids)
@@ -621,7 +623,7 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
 
     # Per-gene evidence, limited to KOs that appear on some map.
     evidence = defaultdict(list)
-    evidence_path = input_dir / "kolach_evidence.tsv"
+    evidence_path = read_path(input_dir, "kolach_evidence.tsv")
     if evidence_path.is_file():
         for row in _rows(evidence_path, ["gene_id", *EVIDENCE_FIELDS, "supporting_methods"]):
             ko = row.get("ko") or ""
@@ -802,7 +804,7 @@ def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None
                                layout=True, gffs=gffs, contigs=contigs)
     if not data["layout"]:
         raise ValueError("no gene positions: pass the genes' GFF with --gff (annotate --genome-fasta runs "
-                         f"have {input_dir / 'prodigal_genes.gff'}), and the contigs with --contigs")
+                         f"have {output_path(input_dir, PRODIGAL_GFF)}), and the contigs with --contigs")
     # The plot needs no KEGG map, module or evidence data.
     data["meta"]["mode"] = "plot"
     data["modules"], data["module_calls"] = {}, {name: {} for name in data["genomes"]}

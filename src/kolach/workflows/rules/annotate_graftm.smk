@@ -4,12 +4,12 @@ from kolach.methods.graftm import PLACEMENTS_FILE, annotate as annotate_graftm
 rule annotate_graftm:
     input:
         fasta=PROTEIN_FASTA,
-        annotations=f"{RUN_DIR}/kolach_annotations.tsv",
+        annotations=run_output("kolach_annotations.tsv"),
         packages=f"{GRAFTM_DIR}/.download_complete",
         placements=str(PLACEMENTS_FILE)
     output:
-        markers=f"{RUN_DIR}/kolach_graftm_markers.tsv",
-        log=f"{RUN_DIR}/kolach_graftm_markers.tsv.log"
+        markers=run_output("kolach_graftm_markers.tsv"),
+        log=run_output("kolach_graftm_markers.tsv.log")
     params:
         package_dir=GRAFTM_DIR
     threads:
