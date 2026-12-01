@@ -1,4 +1,4 @@
-from kolach.pathways import annotate_pathways
+from kolach.kegg.pathways import annotate_pathways
 
 # Light step: runs in the controller job under --executor slurm.
 localrules: annotate_pathways

@@ -1,4 +1,4 @@
-"""Gene positions for the circular genome plot (report_genome.py) and `kolach plot-genome`; no network."""
+"""Gene positions for the circular genome plot (report/genome_layout.py) and `kolach plot-genome`; no network."""
 import contextlib
 import io
 import json
@@ -6,8 +6,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from kolach import cli, report, report_genome
-from kolach.manifest import RUN_MANIFEST, file_record
+from kolach import cli
+from kolach.report import genome_layout as report_genome
+from kolach.report import viewer as report
+from kolach.run.manifest import RUN_MANIFEST, file_record
 from tests.test_report import read_payload
 
 ANNOTATION_HEADER = ["gene_id", "accepted_ko", "alternative_kos", "definition", "consensus_level", "evidence"]

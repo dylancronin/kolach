@@ -26,7 +26,7 @@ import re
 
 import polars as pl
 
-from kolach.tables import lookup, parse_distinct, raise_first_problem, read_table, require_columns, write_records
+from kolach.utils.tables import lookup, parse_distinct, raise_first_problem, read_table, require_columns, write_records
 
 from .evaluate import DATA_DIR
 

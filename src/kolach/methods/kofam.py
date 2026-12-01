@@ -15,7 +15,7 @@ from urllib.request import urlopen
 
 import polars as pl
 
-from kolach.tables import parse_distinct, raise_first_problem, read_table, require_columns, write_records
+from kolach.utils.tables import parse_distinct, raise_first_problem, read_table, require_columns, write_records
 
 REFERENCE = "https://github.com/merenlab/anvio/blob/v9/anvio/metabolism/annotate.py"
 BASE_URL = "https://www.genome.jp/ftp/db/kofam/"

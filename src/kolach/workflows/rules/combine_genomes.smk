@@ -1,4 +1,4 @@
-from kolach.genomes import GENE_MAP_FILE, GENE_TABLES, GENOME_TABLES, combine_genomes
+from kolach.run.genomes import GENE_MAP_FILE, GENE_TABLES, GENOME_TABLES, combine_genomes
 
 # Light step: runs in the controller job under --executor slurm.
 localrules: combine_genomes

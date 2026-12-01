@@ -258,7 +258,7 @@ kolach report --annotation-dir kolach_output --database-dir /path/to/databases
 - **Several genomes:** a multi-genome run's report has a genome selector, and each box's details show the KO's status in the other genomes. `--genomes` limits the report to some of them. Standalone reports reuse genome assignments saved by `annotate`. Use `--gene-genome-map` or `--genome-id` to override them.
 - The URL keeps the view (`#map=ko00010&g=bin1&entry=18`, `#module=M00009&ko=K01647`, `#sp=Calvin_Benson-all&ko=K01601`, `#cz=CAZy-Cellulose&pair=GH8;EC:3.2.1.4`, `#fam=GH13`, `&layout=kegg`, `&labels=ko`), so a link opens the same view. `&bare=1` shows only the drawing, for figures.
 
-The map cache holds geometry, KEGG relations and module reaction/compound lists only; no KEGG map images are downloaded. The page includes [dagre](https://github.com/dagrejs/dagre) 0.8.5 (MIT) for the layered layouts (`src/kolach/report_data/THIRD_PARTY_LICENSES.txt`). Box colours follow the rule KEGG Mapper and anvi'o's `anvi-draw-kegg-pathways` use (a box is coloured when any of its KOs is present). `tests/pathway_viewer_validation/` checks every box of every map against anvi'o's drawings of the same calls.
+The map cache holds geometry, KEGG relations and module reaction/compound lists only; no KEGG map images are downloaded. The page includes [dagre](https://github.com/dagrejs/dagre) 0.8.5 (MIT) for the layered layouts (`src/kolach/report/data/THIRD_PARTY_LICENSES.txt`). Box colours follow the rule KEGG Mapper and anvi'o's `anvi-draw-kegg-pathways` use (a box is coloured when any of its KOs is present). `tests/pathway_viewer_validation/` checks every box of every map against anvi'o's drawings of the same calls.
 
 ---
 

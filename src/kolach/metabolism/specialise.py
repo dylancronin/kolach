@@ -15,7 +15,7 @@ import warnings
 import polars as pl
 
 from kolach.methods.graftm import MARKER_FEATURES, PLACEMENTS_FILE
-from kolach.tables import (
+from kolach.utils.tables import (
     lookup, parse_distinct, raise_first_problem, read_table, repeated_rows, require_columns, write_records,
 )
 

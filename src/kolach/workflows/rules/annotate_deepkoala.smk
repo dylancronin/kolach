@@ -1,5 +1,5 @@
 import argparse
-from kolach.manifest import deepkoala_release
+from kolach.run.manifest import deepkoala_release
 from kolach.methods.deepkoala import annotate as annotate_deepkoala
 
 

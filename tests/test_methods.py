@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 from urllib.error import URLError
 
-from kolach import download
+from kolach.utils import download
 from kolach.methods import deepkoala, eggnog, kofam, prodigal
 
 

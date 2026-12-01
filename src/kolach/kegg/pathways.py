@@ -6,8 +6,8 @@ from urllib.request import Request
 import pandas as pd
 
 from kolach import package_version
-from kolach.download import download_atomic
-from kolach.integrate import KO_REGEX as KO_TOKEN_REGEX
+from kolach.utils.download import download_atomic
+from kolach.analysis.integrate import KO_REGEX as KO_TOKEN_REGEX
 
 
 KEGG_HIERARCHY_URL = (

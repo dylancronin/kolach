@@ -199,7 +199,7 @@ def combine_genomes(genome_names, run_dirs, output_dir, tables) -> None:
     `tables` are file names present in every run directory. The gene-genome
     map comes from the annotation tables, which list every input gene.
     """
-    from kolach.tables import write_records
+    from kolach.utils.tables import write_records
 
     output_dir = Path(output_dir)
     for name in tables:

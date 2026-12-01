@@ -1,8 +1,8 @@
-from kolach.genomes import GENE_MAP_FILE, genome_name
-from kolach.kegg_maps import MAPS_CACHE
+from kolach.run.genomes import GENE_MAP_FILE, genome_name
+from kolach.kegg.maps import MAPS_CACHE
 from kolach.metabolism.cazy import RULE_SHEETS
 from kolach.metabolism.modules import MODULES_CACHE, MODULES_TABLE
-from kolach.report import (
+from kolach.report.viewer import (
     CAZY_TABLE, DAGRE, LABELS_TABLE, MARKERS_TABLE, PATHWAYS_TABLE, REPORT_FILE, RULES_DIR,
     SPECIALISATION_METADATA, TEMPLATE, build_report,
 )

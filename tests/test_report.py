@@ -1,4 +1,4 @@
-"""KEGG map cache (kegg_maps.py) and the pathway viewer report (report.py); no network."""
+"""KEGG map cache (kegg/maps.py) and the pathway viewer report (report/viewer.py); no network."""
 import contextlib
 import io
 import json
@@ -8,8 +8,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from kolach import cli, kegg_maps, report
-from kolach.manifest import RUN_MANIFEST, file_record
+from kolach import cli
+from kolach.kegg import maps as kegg_maps
+from kolach.report import viewer as report
+from kolach.run.manifest import RUN_MANIFEST, file_record
 from kolach.metabolism import cazy as cazy_rules
 from kolach.metabolism.evaluate import evaluate_pathway, load_rules
 from kolach.metabolism.specialise import DETAIL_COLUMNS, specialise

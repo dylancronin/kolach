@@ -11,7 +11,7 @@ rule download_kegg_hierarchy:
         data_dir=str(DB_DIR),
         python=sys.executable,
         downloader=("import sys\n"
-                    "from kolach.pathways import download_kegg_hierarchy\n"
+                    "from kolach.kegg.pathways import download_kegg_hierarchy\n"
                     "download_kegg_hierarchy(sys.argv[1], force_download=True)")
     # Shell, not run: see download_kegg_modules.
     shell:
@@ -43,7 +43,7 @@ rule download_kegg_maps:
         data_dir=str(DB_DIR),
         python=sys.executable,
         downloader=("import sys\n"
-                    "from kolach.kegg_maps import download_kegg_maps\n"
+                    "from kolach.kegg.maps import download_kegg_maps\n"
                     "download_kegg_maps(sys.argv[1], force_download=True)")
     # Shell, not run: see download_kegg_modules.
     shell:

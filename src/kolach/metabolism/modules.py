@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen
 import warnings
 
 from kolach import package_version
-from kolach.download import set_default_permissions
+from kolach.utils.download import set_default_permissions
 from kolach.metabolism.evaluate import (
     Expression,
     PathwayRule,
@@ -35,7 +35,7 @@ from kolach.metabolism.evaluate import (
     expression_tokens,
     signature_present,
 )
-from kolach.tables import write_records
+from kolach.utils.tables import write_records
 
 
 MODULES_CACHE = "kegg_modules.json"

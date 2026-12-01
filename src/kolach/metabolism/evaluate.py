@@ -14,7 +14,7 @@ from itertools import product
 from pathlib import Path
 import re
 
-from kolach.tables import read_table
+from kolach.utils.tables import read_table
 
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -147,7 +147,7 @@ class PathwayRule:
 def read_tsv(path) -> tuple[list[str], list[dict[str, str]]]:
     """Read a TSV as (columns, row dictionaries) of literal text, without numeric/Boolean coercion.
 
-    Kept for existing callers; Kolach's own pipelines use `kolach.tables.read_table`.
+    Kept for existing callers; Kolach's own pipelines use `kolach.utils.tables.read_table`.
     """
     frame = read_table(path)
     return frame.columns, frame.to_dicts()

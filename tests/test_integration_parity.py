@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from kolach import integrate as current
+from kolach.analysis import integrate as current
 from tests.reference import integrate_db5a5ce as previous
 
 TOOLS = ("kofam", "deepkoala", "eggnog")

@@ -26,8 +26,8 @@ import subprocess
 import tempfile
 
 from kolach import package_version
-from kolach.download import set_default_permissions
-from kolach.genomes import GENE_MAP_FILE, GENE_TABLES, GENOME_TABLES, GENOMES_DIR
+from kolach.utils.download import set_default_permissions
+from kolach.run.genomes import GENE_MAP_FILE, GENE_TABLES, GENOME_TABLES, GENOMES_DIR
 
 RUN_MANIFEST = "kolach_run.json"
 MANIFEST_VERSION = 1
@@ -166,7 +166,7 @@ def database_records(config: dict) -> dict:
     if _truthy(config.get("add_pathways")) or _truthy(config.get("add_report")):
         records["kegg_hierarchy"] = _optional_file(root / "ko00001.json")
     if _truthy(config.get("add_report")):
-        from kolach.kegg_maps import MAPS_CACHE
+        from kolach.kegg.maps import MAPS_CACHE
 
         records["kegg_maps"] = _optional_file(root / MAPS_CACHE)
     return records
@@ -255,7 +255,7 @@ def output_records(config: dict, genomes, predicted_genes: bool) -> dict:
     else:
         relative = names
     if _truthy(config.get("add_report")):
-        from kolach.report import REPORT_FILE
+        from kolach.report.viewer import REPORT_FILE
 
         # One viewer for the whole run, beside the (combined) tables.
         relative.append(REPORT_FILE)

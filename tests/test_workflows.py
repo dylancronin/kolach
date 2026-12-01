@@ -164,7 +164,7 @@ class TestWorkflowDryRun(unittest.TestCase):
         return set(line.split(", "))
 
     def test_manifest_lists_exactly_the_workflow_targets(self):
-        from kolach import manifest
+        from kolach.run import manifest
         from kolach.methods.dbcan import ASSETS
         from kolach.metabolism.modules import MODULES_CACHE
 
@@ -272,7 +272,7 @@ class TestWorkflowDryRun(unittest.TestCase):
             maps_fail = modules_fail if maps_fail is None else maps_fail
             return ("import json\n"
                     "from pathlib import Path\n"
-                    "from kolach import kegg_maps, pathways\n"
+                    "from kolach.kegg import maps as kegg_maps, pathways\n"
                     "from kolach.metabolism import modules\n"
                     f"listing, batch = {listing!r}, {batch!r}\n"
                     "def fetch_modules(endpoint):\n"

@@ -11,10 +11,10 @@ import sys
 import tempfile
 
 from kolach import package_version
-from kolach.genomes import (  # noqa: F401 (FASTA_SUFFIXES and genome_name are re-exported)
+from kolach.run.genomes import (  # noqa: F401 (FASTA_SUFFIXES and genome_name are re-exported)
     FASTA_SUFFIXES, check_combined_ids, expand_inputs, genome_name, name_genomes,
 )
-from kolach.manifest import RUN_MANIFEST, remove_run_manifest, write_run_manifest
+from kolach.run.manifest import RUN_MANIFEST, remove_run_manifest, write_run_manifest
 
 
 def positive_float(value: str) -> float:
@@ -834,7 +834,7 @@ def annotate_inputs(args) -> list[dict]:
 
 def check_gene_genome_map(path, gene_ids) -> None:
     """Fail before any search if the map does not cover every FASTA gene."""
-    from kolach.tables import raise_first_problem, read_table
+    from kolach.utils.tables import raise_first_problem, read_table
 
     table = read_table(path)
     if not {"gene_id", "genome"} <= set(table.columns):
@@ -865,7 +865,7 @@ def check_kegg_module_cache(database_dir) -> None:
 
 def check_kegg_maps_cache(database_dir) -> None:
     """Fail before launching the workflow if `kegg_maps.json` is missing or invalid."""
-    from kolach.kegg_maps import MAPS_CACHE, load_kegg_maps
+    from kolach.kegg.maps import MAPS_CACHE, load_kegg_maps
 
     cache = Path(database_dir).expanduser() / MAPS_CACHE
     download_cmd = f"kolach download --refresh-kegg --database-dir {database_dir}"
@@ -1028,7 +1028,7 @@ def main(argv=None):
             sys.exit(returncode)
 
     elif args.command == "annotate":
-        from kolach.integrate import read_fasta_ids
+        from kolach.analysis.integrate import read_fasta_ids
 
         config = annotate_config(args)
         try:
@@ -1076,7 +1076,7 @@ def main(argv=None):
             print(f"[kolach] Wrote run manifest to {manifest}", file=sys.stderr)
 
     elif args.command == "integrate":
-        from kolach.integrate import integrate_annotations
+        from kolach.analysis.integrate import integrate_annotations
 
         integrate_annotations(
             protein_fasta=args.protein_fasta,
@@ -1096,7 +1096,7 @@ def main(argv=None):
         )
 
         if args.add_pathways:
-            from kolach.pathways import annotate_pathways
+            from kolach.kegg.pathways import annotate_pathways
 
             annotate_pathways(
                 annotation_table=args.output_file,
@@ -1144,7 +1144,7 @@ def main(argv=None):
         print(f"[kolach] Wrote specialisations to {paths['specialisations']}")
 
     elif args.command == "compare":
-        from kolach.compare import compare_groups
+        from kolach.analysis.compare import compare_groups
 
         if "pathway" in args.features and not args.database_dir:
             parser.error("--features pathway requires --database-dir")
@@ -1165,7 +1165,7 @@ def main(argv=None):
             parser.exit(1, f"kolach compare: error: {error}\n")
 
     elif args.command == "report":
-        from kolach.report import build_report
+        from kolach.report.viewer import build_report
 
         try:
             path = build_report(args.annotation_dir, args.database_dir, args.output_file,
@@ -1176,7 +1176,7 @@ def main(argv=None):
         print(f"[kolach] Wrote pathway viewer to {path}")
 
     elif args.command == "plot-genome":
-        from kolach.report import build_genome_plot
+        from kolach.report.viewer import build_genome_plot
 
         try:
             path = build_genome_plot(args.annotation_dir, args.database_dir, args.output_file,
@@ -1187,7 +1187,7 @@ def main(argv=None):
         print(f"[kolach] Wrote genome plot to {path}")
 
     elif args.command == "pathway":
-        from kolach.pathways import annotate_pathways
+        from kolach.kegg.pathways import annotate_pathways
 
         annotate_pathways(
             annotation_table=args.annotation_table,
