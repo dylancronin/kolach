@@ -11,6 +11,8 @@ import csv
 from pathlib import Path
 import re
 
+from kolach.run.layout import ANNOTATIONS, output_path
+
 FASTA_SUFFIXES = (".faa", ".fa", ".fasta", ".fas", ".fna", ".ffn", ".frn", ".fn", ".pep", ".aa", ".prot", ".protein")
 COMPRESSED_SUFFIXES = (".gz", ".gzip")
 GENE_ID_SEPARATOR = "__"
@@ -18,7 +20,7 @@ GENOMES_DIR = "genomes"
 GENE_MAP_FILE = "kolach_gene_genome_map.tsv"
 GENE_MAP_COLUMNS = ["gene_id", "genome", "source_gene_id"]
 # Per-genome tables combined with prefixed gene IDs (first column gene_id).
-GENE_TABLES = ("kolach_annotations.tsv", "kolach_evidence.tsv")
+GENE_TABLES = (ANNOTATIONS, "kolach_evidence.tsv")
 # Per-genome specialisation tables combined as they are (one block of rows per genome).
 GENOME_TABLES = (
     "kolach_product_refined.tsv", "kolach_specialisations.tsv", "kolach_metabolic_pathways.tsv",
@@ -193,7 +195,7 @@ def combine_genome_table(paths, output) -> None:
             out.writelines(line if line.endswith("\n") else line + "\n" for line in lines[1:])
 
 
-def combine_genomes(genome_names, run_dirs, output_dir, tables) -> None:
+def combine_genomes(genome_names, run_dirs, output_dir, tables, *, organized=False) -> None:
     """Write the combined tables and the gene-genome map from finished per-genome runs.
 
     `tables` are file names present in every run directory. The gene-genome
@@ -201,12 +203,14 @@ def combine_genomes(genome_names, run_dirs, output_dir, tables) -> None:
     """
     from kolach.utils.tables import write_records
 
-    output_dir = Path(output_dir)
     for name in tables:
-        sources = [Path(run_dir) / name for run_dir in run_dirs]
+        sources = [output_path(run_dir, name, organized=organized) for run_dir in run_dirs]
+        destination = output_path(output_dir, name, organized=organized)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         if name in GENE_TABLES:
-            rows = combine_gene_table(list(zip(genome_names, sources)), output_dir / name)
-            if name == "kolach_annotations.tsv":
-                write_records(rows, output_dir / GENE_MAP_FILE, GENE_MAP_COLUMNS)
+            rows = combine_gene_table(list(zip(genome_names, sources)), destination)
+            if name == ANNOTATIONS:
+                gene_map = output_path(output_dir, GENE_MAP_FILE, organized=organized)
+                write_records(rows, gene_map, GENE_MAP_COLUMNS)
         else:
-            combine_genome_table(sources, output_dir / name)
+            combine_genome_table(sources, destination)

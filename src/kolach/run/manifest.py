@@ -28,6 +28,7 @@ import tempfile
 from kolach import package_version
 from kolach.utils.download import set_default_permissions
 from kolach.run.genomes import GENE_MAP_FILE, GENE_TABLES, GENOME_TABLES, GENOMES_DIR
+from kolach.run.layout import output_path
 
 RUN_MANIFEST = "kolach_run.json"
 MANIFEST_VERSION = 1
@@ -226,7 +227,7 @@ def tool_versions(config: dict, predicted_genes: bool) -> dict:
 
 
 def run_outputs(config: dict, predicted_genes: bool) -> list[str]:
-    """The files one annotation run keeps, as the workflow's targets name them."""
+    """The names of the files one annotation run keeps, before applying the layout."""
     databases = list(config.get("databases") or [])
     names = [table for db, table in TOOL_TABLES.items() if db in databases]
     if "dbcan" in databases and _truthy(config.get("dbcan_keep_raw")):
@@ -249,17 +250,18 @@ def output_records(config: dict, genomes, predicted_genes: bool) -> dict:
     output_dir = Path(config["output_dir"]).expanduser().resolve()
     names = run_outputs(config, predicted_genes)
     if len(genomes) > 1:
-        relative = [f"{GENOMES_DIR}/{genome['name']}/{name}" for genome in genomes for name in names]
-        relative += [name for name in names if name in GENE_TABLES or name in GENOME_TABLES]
-        relative.append(GENE_MAP_FILE)
+        relative = [output_path(Path(GENOMES_DIR) / genome["name"], name)
+                    for genome in genomes for name in names]
+        relative += [output_path(".", name) for name in names if name in GENE_TABLES or name in GENOME_TABLES]
+        relative.append(output_path(".", GENE_MAP_FILE))
     else:
-        relative = names
+        relative = [output_path(".", name) for name in names]
     if _truthy(config.get("add_report")):
         from kolach.report.viewer import REPORT_FILE
 
         # One viewer for the whole run, beside the (combined) tables.
-        relative.append(REPORT_FILE)
-    return {name: _optional_file(output_dir / name) for name in relative}
+        relative.append(Path(REPORT_FILE))
+    return {path.as_posix(): _optional_file(output_dir / path) for path in relative}
 
 
 def build_run_manifest(config: dict, *, argv, genomes, input_type) -> dict:

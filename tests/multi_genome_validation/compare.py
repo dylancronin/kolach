@@ -68,17 +68,19 @@ def compare_mode(out: Path, mode: str, problems: list) -> dict:
             if relative.endswith(".log"):  # GraftM's run log: paths and times, not results
                 summary.setdefault("logs_not_compared", []).append(f"{name}/{relative}")
                 continue
-            identical = (same_metadata(a, b, alone, mine) if relative == "kolach_specialisation_metadata.json"
+            identical = (same_metadata(a, b, alone, mine) if a.name == "kolach_specialisation_metadata.json"
                          else a.read_bytes() == b.read_bytes())
             summary["files_compared"] += 1
             if not identical:
                 problems.append(f"{mode}/{name}: {relative} differs")
         check_manifest(alone, problems)
 
-    # The together run holds the per-genome runs plus the combined tables only.
-    top = {name for name in files(together) if "/" not in name}
-    combined = {*GENE_TABLES, "kolach_gene_genome_map.tsv",
-                *(name for name in GENOME_TABLES if (together / "genomes" / names[0] / name).is_file())}
+    # Combined tables use the same relative paths as the per-genome tables.
+    top = {name for name in files(together) if not name.startswith("genomes/")}
+    solo_files = files(alone_root / names[0])
+    table_paths = {Path(path).name: path for path in solo_files if Path(path).name in (*GENE_TABLES, *GENOME_TABLES)}
+    map_path = Path(table_paths["kolach_annotations.tsv"]).with_name("kolach_gene_genome_map.tsv")
+    combined = {*table_paths.values(), map_path.as_posix()}
     if top != combined:
         problems.append(f"{mode}: top-level files {sorted(top)} != combined tables {sorted(combined)}")
     if {path.name for path in (together / "genomes").iterdir()} != set(names):
@@ -86,32 +88,35 @@ def compare_mode(out: Path, mode: str, problems: list) -> dict:
 
     # Combined tables, byte for byte: per-genome records with <genome>__ prefixed
     # (the inputs' gene IDs need no quoting), then parsed, as a second check.
-    for table in GENE_TABLES:
+    for name in GENE_TABLES:
+        table = table_paths[name]
         expected_bytes = b""
-        for index, name in enumerate(names):
-            lines = (together / "genomes" / name / table).read_bytes().splitlines(keepends=True)
+        for index, genome in enumerate(names):
+            lines = (together / "genomes" / genome / table).read_bytes().splitlines(keepends=True)
             expected_bytes += (lines[0] if index == 0 else b"") + b"".join(
-                name.encode() + b"__" + line for line in lines[1:])
+                genome.encode() + b"__" + line for line in lines[1:])
         if (together / table).read_bytes() != expected_bytes:
             problems.append(f"{mode}: combined {table} differs byte for byte from the prefixed tables")
-    for table in GENE_TABLES:
+    for name in GENE_TABLES:
+        table = table_paths[name]
         expected = None
-        for name in names:
-            part = rows(together / "genomes" / name / table)
+        for genome in names:
+            part = rows(together / "genomes" / genome / table)
             expected = expected or [part[0]]
-            expected += [[f"{name}__{row[0]}", *row[1:]] for row in part[1:]]
+            expected += [[f"{genome}__{row[0]}", *row[1:]] for row in part[1:]]
         if rows(together / table) != expected:
             problems.append(f"{mode}: combined {table} is not the prefixed concatenation")
-        if table == "kolach_annotations.tsv":
+        if name == "kolach_annotations.tsv":
             summary["genes"] = len(expected) - 1
             gene_map = [["gene_id", "genome", "source_gene_id"]] + [
-                [f"{name}__{row[0]}", name, row[0]]
-                for name in names for row in rows(together / "genomes" / name / table)[1:]]
-            if rows(together / "kolach_gene_genome_map.tsv") != gene_map:
+                [f"{genome}__{row[0]}", genome, row[0]]
+                for genome in names for row in rows(together / "genomes" / genome / table)[1:]]
+            if rows(together / map_path) != gene_map:
                 problems.append(f"{mode}: kolach_gene_genome_map.tsv does not match the annotations")
-    for table in GENOME_TABLES:
-        if not (together / "genomes" / names[0] / table).is_file():
+    for name in GENOME_TABLES:
+        if name not in table_paths:
             continue
+        table = table_paths[name]
         parts = [rows(together / "genomes" / name / table) for name in names]
         if rows(together / table) != parts[0][:1] + [row for part in parts for row in part[1:]]:
             problems.append(f"{mode}: combined {table} is not the concatenation")

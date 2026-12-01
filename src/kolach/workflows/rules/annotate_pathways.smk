@@ -5,12 +5,12 @@ localrules: annotate_pathways
 
 rule annotate_pathways:
     input:
-        tsv=f"{RUN_DIR}/.kolach_annotations_raw.tsv",
+        tsv=run_output(".kolach_annotations_raw.tsv"),
         # The KEGG hierarchy is an input so a refreshed ko00001.json reruns this
         # step; when it is missing, annotate_pathways downloads it.
         hierarchy=[str(DB_DIR / "ko00001.json")] if (DB_DIR / "ko00001.json").is_file() else []
     output:
-        tsv=f"{RUN_DIR}/kolach_annotations.tsv"
+        tsv=run_output("kolach_annotations.tsv")
     run:
         annotate_pathways(
             annotation_table=input.tsv,

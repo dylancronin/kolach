@@ -1,7 +1,7 @@
 """Gene positions on contigs for the report's circular genome plot.
 
 Positions come from a GFF3 of the genes (Prodigal's own output, which
-`kolach annotate --genome-fasta` writes as `prodigal_genes.gff`, or another
+`kolach annotate --genome-fasta` writes as `prodigal/genes.gff`, or another
 caller's such as DRAM's `genes.gff`). A gene is matched to the run's gene IDs by
 its `ID` attribute or, for Prodigal's native `ID=<n>_<k>`, by `<contig>_<k>` (the
 protein name Prodigal writes); in a multi-genome run either may carry the
@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 
 from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, GENOMES_DIR, genome_name
+from kolach.run.layout import read_path
 
 PRODIGAL_GFF = "prodigal_genes.gff"
 PRODIGAL_ID = re.compile(r"\d+_(\d+)")
@@ -111,11 +112,13 @@ def _gc_windows(path, contigs: set, window: int) -> dict[str, list]:
 
 def default_gffs(input_dir: Path, source_names=None) -> list[tuple[Path, str]]:
     """The run's own Prodigal GFFs: (path, gene ID prefix)."""
-    root = input_dir / PRODIGAL_GFF
+    root = read_path(input_dir, PRODIGAL_GFF)
     found = [(root, "")] if root.is_file() and (source_names is None or len(source_names) == 1) else []
-    for path in sorted((input_dir / GENOMES_DIR).glob(f"*/{PRODIGAL_GFF}")):
-        if source_names is None or (len(source_names) > 1 and path.parent.name in source_names):
-            found.append((path, path.parent.name + GENE_ID_SEPARATOR))
+    for genome_dir in sorted((input_dir / GENOMES_DIR).glob("*")):
+        if source_names is None or (len(source_names) > 1 and genome_dir.name in source_names):
+            path = read_path(genome_dir, PRODIGAL_GFF)
+            if path.is_file():
+                found.append((path, genome_dir.name + GENE_ID_SEPARATOR))
     return found
 
 

@@ -14,6 +14,7 @@ from kolach import package_version
 from kolach.run.genomes import (  # noqa: F401 (FASTA_SUFFIXES and genome_name are re-exported)
     FASTA_SUFFIXES, check_combined_ids, expand_inputs, genome_name, name_genomes,
 )
+from kolach.run.layout import ANNOTATIONS, read_path
 from kolach.run.manifest import RUN_MANIFEST, remove_run_manifest, write_run_manifest
 
 
@@ -556,7 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
              "specialisation tables and kolach_gene_genome_map.tsv).")
     plot_parser.add_argument(
         "-F", "--gff", nargs="+",
-        help="GFF3 file(s) of the genes (default: the run's prodigal_genes.gff, written when annotate "
+        help="GFF3 file(s) of the genes (default: the run's prodigal/genes.gff, written when annotate "
              "predicted the genes). Genes are matched by their ID attribute, or Prodigal's <contig>_<n>.")
     plot_parser.add_argument(
         "-c", "--contigs", nargs="+",
@@ -1108,8 +1109,8 @@ def main(argv=None):
         from kolach.metabolism.specialise import specialise
 
         directory = Path(args.annotation_dir)
-        annotations = directory / "kolach_annotations.tsv"
-        markers = directory / "kolach_graftm_markers.tsv"
+        annotations = read_path(directory, ANNOTATIONS)
+        markers = read_path(directory, "kolach_graftm_markers.tsv")
         if Path(args.output_dir).resolve() == directory.resolve():
             parser.error("--output-dir must differ from --annotation-dir")
         try:
@@ -1117,7 +1118,7 @@ def main(argv=None):
                 if not path.is_file():
                     raise FileNotFoundError(f"{path} not found; run `kolach annotate --add-specialisations` first")
             genome_id, genome_map = args.genome_id, args.gene_genome_map
-            metadata = directory / "kolach_specialisation_metadata.json"
+            metadata = read_path(directory, "kolach_specialisation_metadata.json")
             recorded = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
             if genome_id is None and genome_map is None:
                 # Reuse the grouping the annotate run recorded.

@@ -546,18 +546,21 @@ else:
         # cli.py is an executable module; Snakemake uses the same isolated cwd.
         result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        summary = out / "kolach_annotations.tsv"
+        summary = out / "annotations/consensus/kolach_annotations.tsv"
+        evidence = out / "annotations/consensus/kolach_evidence.tsv"
         self.assertTrue(summary.exists())
         self.assertIn("dbcan_id", summary.read_text().splitlines()[0])
-        self.assertEqual(sorted(p.name for p in out.iterdir()),
-                         ["dbcan_overview.tsv", "kolach_annotations.tsv", "kolach_evidence.tsv", "kolach_run.json"])
+        self.assertEqual({path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()},
+                         {"annotations/dbcan_overview.tsv", "annotations/consensus/kolach_annotations.tsv",
+                          "annotations/consensus/kolach_evidence.tsv", "kolach_run.json"})
         manifest = json.loads((out / "kolach_run.json").read_text())
         self.assertEqual(manifest["databases"]["dbcan"]["download_manifest"],
                          json.loads((database / "dbcan" / "manifest.json").read_text())
                          if (database / "dbcan" / "manifest.json").is_file() else None)
-        self.assertEqual(set(manifest["outputs"]), {"dbcan_overview.tsv", "kolach_annotations.tsv",
-                                                    "kolach_evidence.tsv"})
-        with open(out / "kolach_evidence.tsv") as handle:
+        self.assertEqual(set(manifest["outputs"]), {"annotations/dbcan_overview.tsv",
+                                                   summary.relative_to(out).as_posix(),
+                                                   evidence.relative_to(out).as_posix()})
+        with open(evidence) as handle:
             audit = list(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual(len(audit), 5)
         self.assertEqual({row["method"] for row in audit}, {"dbcan"})
@@ -565,13 +568,13 @@ else:
         result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(summary.stat().st_mtime_ns, timestamp)
-        (out / "kolach_evidence.tsv").unlink()
+        evidence.unlink()
         result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        with open(out / "kolach_evidence.tsv") as handle:
+        with open(evidence) as handle:
             self.assertEqual(len(list(csv.DictReader(handle, delimiter="\t"))), 5)
-        self.assertFalse((out / ".dbcan_evidence.tsv").exists())
-        self.assertFalse((out / "dbcan").exists())
+        self.assertFalse((out / "annotations/.dbcan_evidence.tsv").exists())
+        self.assertFalse((out / "annotations/dbcan").exists())
         (db / "dbCAN.hmm").write_text("changed fixture")
         result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -582,7 +585,7 @@ else:
         kofam_db.mkdir()
         (kofam_db / "profiles.hmm").write_text("fixture")
         (kofam_db / "ko_list").write_text("knum\tdefinition\nK00001\tExample\n")
-        (out / "kofam_annotations.tsv").write_text(
+        (out / "annotations/kofam_annotations.tsv").write_text(
             "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\n"
             "001\tK00001\tthreshold\t110\t1e-20\t100\tfull\n")
         mixed = cmd.copy()
@@ -599,7 +602,8 @@ else:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # Every advertised deliverable must be repaired when removed, even
         # when the summary consumed by integration is still present.
-        repair = [out / "dbcan_evidence.tsv", out / "dbcan_metadata.json", out / "dbcan" / "overview.tsv"]
+        repair = [out / "annotations" / name for name in
+                  ("dbcan_evidence.tsv", "dbcan_metadata.json", "dbcan/overview.tsv")]
         for path in repair:
             path.unlink()
         result = subprocess.run(mixed, env=env, cwd=self.root, capture_output=True, text=True)

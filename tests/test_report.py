@@ -335,6 +335,34 @@ class TestReport(FixtureMixin, unittest.TestCase):
         self.assertEqual(data["kos"]["K00844"], ["HK", "hexokinase", "2.7.1.1"])
         self.assertTrue(data["meta"]["has_modules"])
 
+    def test_organized_run_uses_recorded_map_and_default_gffs(self):
+        from kolach.run.manifest import sha256
+
+        self.write_run([["a__c1_1", "K00844", "-", "hexokinase", "single_tool", "kofam"],
+                        ["b__c1_1", "K00844", "-", "hexokinase", "single_tool", "kofam"]])
+        consensus = self.run_dir / "annotations/consensus"
+        consensus.mkdir(parents=True)
+        for name in ("kolach_annotations.tsv", "kolach_evidence.tsv"):
+            (self.run_dir / name).rename(consensus / name)
+        mapping = consensus / "kolach_gene_genome_map.tsv"
+        write_tsv(mapping, ["gene_id", "genome", "source_gene_id"],
+                  [["a__c1_1", "a", "c1_1"], ["b__c1_1", "b", "c1_1"]])
+        (self.run_dir / "kolach_run.json").write_text(json.dumps({
+            "inputs": [{"genome": "a"}, {"genome": "b"}],
+            "outputs": {mapping.relative_to(self.run_dir).as_posix(): {"sha256": sha256(mapping)}},
+        }))
+        for name in ("a", "b"):
+            prodigal = self.run_dir / "genomes" / name / "prodigal"
+            prodigal.mkdir(parents=True)
+            (prodigal / "genes.gff").write_text(
+                '##sequence-region c1 1 100\nc1\tProdigal\tCDS\t1\t20\t.\t+\t0\tID=1_1\n')
+        data = self.data(layout=True)
+        self.assertEqual(data["genomes"], ["a", "b"])
+        self.assertEqual(set(data["layout"]), {"a", "b"})
+        mapping.write_text(mapping.read_text().replace("c1_1\ta", "c1_1\tb"))
+        with self.assertRaisesRegex(ValueError, "Recorded gene-genome map .* has changed"):
+            self.data()
+
     def test_invalid_module_ids_are_rejected(self):
         self.write_run([["g1", "K00844", "-", "-", "unanimous", "kofam"]],
                        modules=[["bin", "M9'\"><img>", "x", "y", "False", "False", "0", "0", "0", "1", "", ""]])
