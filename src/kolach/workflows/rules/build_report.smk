@@ -18,8 +18,7 @@ REPORT_RESOURCES = [str(path) for path in (TEMPLATE, DAGRE, RULES_DIR / "reactio
                                           RULES_DIR / "pathways.tsv", *RULE_SHEETS.values())]
 if ADD_SPECIALISATIONS:
     REPORT_TABLES += [combined_output(name) for name in (MODULES_TABLE, PATHWAYS_TABLE, LABELS_TABLE,
-                                                         CAZY_TABLE, SPECIALISATION_METADATA)]
-    REPORT_TABLES += per_genome([run_output(MARKERS_TABLE)])
+                                                         CAZY_TABLE, SPECIALISATION_METADATA, MARKERS_TABLE)]
 if not MULTI_GENOME and config.get("gene_genome_map"):
     REPORT_TABLES.append(str(Path(config["gene_genome_map"]).expanduser().resolve()))
 

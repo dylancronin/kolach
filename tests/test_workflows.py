@@ -131,9 +131,12 @@ class TestWorkflowDryRun(unittest.TestCase):
                          "out/metabolism/kolach_kegg_modules.tsv"):
             self.assertIn(expected, out)
         # Each genome is specialised as that genome, with no gene-genome map.
-        specialise_inputs = [line for line in out.splitlines() if line.startswith("    input:")
-                             and "tools/graftm/" in line and "kolach_annotations.tsv" in line]
+        specialise_blocks = [part for part in re.split(r"^(?:local)?rule ", out, flags=re.M)
+                             if part.startswith("specialise_genomes:")]
+        specialise_inputs = [next(line for line in block.splitlines() if line.startswith("    input:"))
+                             for block in specialise_blocks]
         self.assertEqual(len(specialise_inputs), 2)
+        self.assertTrue(all("tools/graftm/" in line and "kolach_annotations.tsv" in line for line in specialise_inputs))
         self.assertFalse(any("kolach_gene_genome_map.tsv" in line for line in specialise_inputs))
 
     def test_gzipped_protein_inputs_are_decompressed_for_the_tools(self):
@@ -209,11 +212,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                                  "kolach_metabolic_pathways.tsv", "kolach_specialisations.tsv", "kolach_cazy_substrates.tsv",
                                  "metabolism/kolach_specialisation_metadata.json"):
                         self.assertIn(name, report_inputs)
-                    if len(genomes) > 1:
-                        for genome in genomes:
-                            self.assertIn(str(self.dir / case / f"tools/graftm/{genome['name']}.tsv"), report_inputs)
-                    else:
-                        self.assertIn(str(self.dir / case / "tools/graftm/markers.tsv"), report_inputs)
+                    self.assertIn(str(self.dir / case / "metabolism/kolach_graftm_markers.tsv"), report_inputs)
 
     def test_latest_deepkoala_release_is_a_rule_input(self):
         for release in ("202601", "202608"):

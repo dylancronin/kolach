@@ -8,7 +8,7 @@ OUTDIR = str(Path(config["output_dir"]).expanduser().resolve())
 # Several genomes: config["genomes"] is [{name, fasta}] and config["input_type"]
 # says whether each FASTA holds proteins or nucleotide contigs. Each genome is
 # annotated independently (step outputs in genes/ and tools/<tool>/, per-genome
-# consensus and metabolism tables in per_genome/<name>/), so its results are the
+# consensus and metabolism tables in .per_genome/<name>/), so its results are the
 # same as annotating that FASTA alone; combine_genomes concatenates the finished
 # tables into the output root.
 GENOMES = {str(genome["name"]): str(Path(genome["fasta"]).expanduser().resolve())
@@ -131,10 +131,9 @@ if targets:
         include: "rules/annotate_graftm.smk"
         include: "rules/specialise_genomes.smk"
         if KEEP_TOOL_OUTPUTS:
-            kept_tool_targets += [
-                run_output("kolach_graftm_markers.tsv"),
-                run_output("kolach_graftm_markers.tsv.log"),
-            ]
+            if MULTI_GENOME:
+                kept_tool_targets.append(run_output("kolach_graftm_markers.tsv"))
+            kept_tool_targets.append(run_output("kolach_graftm_markers.tsv.log"))
     all_targets = per_genome(supplementary_targets + kept_tool_targets)
     if MULTI_GENOME:
         include: "rules/combine_genomes.smk"
@@ -142,7 +141,8 @@ if targets:
     else:
         all_targets += [run_output("kolach_annotations.tsv"), run_output("kolach_evidence.tsv")]
         if ADD_SPECIALISATIONS:
-            all_targets += [run_output(filename) for filename in SPECIALISATION_FILES]
+            all_targets += [run_output("kolach_graftm_markers.tsv"),
+                            *(run_output(filename) for filename in SPECIALISATION_FILES)]
     if ADD_REPORT:
         include: "rules/build_report.smk"
         all_targets.append(combined_output(REPORT_FILE))

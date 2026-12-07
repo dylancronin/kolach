@@ -1,4 +1,4 @@
-from kolach.run.genomes import GENE_TABLES, GENOME_TABLES, combine_genomes
+from kolach.run.genomes import GENE_TABLES, GENOME_TABLES, MARKERS_TABLE, combine_genomes
 from kolach.run.layout import PER_GENOME_DIR
 
 # Light step: runs in the controller job under --executor slurm.
@@ -9,6 +9,7 @@ localrules: combine_genomes
 # columns; per-genome intermediates under .per_genome/ are temporary.
 COMBINED_TABLES = list(GENE_TABLES)
 if ADD_SPECIALISATIONS:
+    COMBINED_TABLES.append(MARKERS_TABLE)
     COMBINED_TABLES += [name for name in (*GENOME_TABLES, "kolach_specialisation_metadata.json")
                         if name in SPECIALISATION_FILES]
 COMBINED_FILES = [combined_output(name) for name in COMBINED_TABLES]

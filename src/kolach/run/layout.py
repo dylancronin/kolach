@@ -26,7 +26,6 @@ PER_GENOME_DIR = ".per_genome"
 _SINGLE_STEP_PATHS = {
     ANNOTATIONS: f"{ANNOTATIONS_DIR}/{ANNOTATIONS}",
     "kolach_evidence.tsv": f"{ANNOTATIONS_DIR}/kolach_evidence.tsv",
-    "kolach_gene_genome_map.tsv": f"{ANNOTATIONS_DIR}/kolach_gene_genome_map.tsv",
     ".kolach_annotations_raw.tsv": f"{ANNOTATIONS_DIR}/.kolach_annotations_raw.tsv",
     "kolach_metabolic_pathways.tsv": f"{METABOLISM_DIR}/kolach_metabolic_pathways.tsv",
     "kolach_cazy_substrates.tsv": f"{METABOLISM_DIR}/kolach_cazy_substrates.tsv",
@@ -36,6 +35,7 @@ _SINGLE_STEP_PATHS = {
     "kolach_specialisation_assessment.tsv": f"{METABOLISM_DIR}/kolach_specialisation_assessment.tsv",
     "kolach_specialisation_metadata.json": f"{METABOLISM_DIR}/kolach_specialisation_metadata.json",
     "kolach_product_refined.tsv": f"{METABOLISM_DIR}/kolach_product_refined.tsv",
+    "kolach_graftm_markers.tsv": f"{METABOLISM_DIR}/kolach_graftm_markers.tsv",
     "kolach_pathways.html": f"{VISUALIZATIONS_DIR}/kolach_pathways.html",
     "kolach_genome_plot.html": f"{VISUALIZATIONS_DIR}/kolach_genome_plot.html",
     "prodigal_proteins.faa": f"{GENES_DIR}/proteins.faa",
@@ -49,8 +49,7 @@ _SINGLE_STEP_PATHS = {
     ".dbcan_evidence.tsv": f"{TOOLS_DIR}/dbcan/.dbcan_evidence.tsv",
     "dbcan_evidence.tsv": f"{TOOLS_DIR}/dbcan/dbcan_evidence.tsv",
     "dbcan_metadata.json": f"{TOOLS_DIR}/dbcan/dbcan_metadata.json",
-    "kolach_graftm_markers.tsv": f"{TOOLS_DIR}/graftm/markers.tsv",
-    "kolach_graftm_markers.tsv.log": f"{TOOLS_DIR}/graftm/markers.tsv.log",
+    "kolach_graftm_markers.tsv.log": f"{METABOLISM_DIR}/kolach_graftm_markers.tsv.log",
 }
 
 # Step-first templates for per-genome outputs in a multi-genome run.
@@ -97,9 +96,9 @@ def read_path(directory, name: str, *, genome: str | None = None) -> Path:
     base = Path(directory)
     if genome is not None:
         return output_path(base, name, genome=genome)
-    # Standalone commands pointed at `<run>/.per_genome/<genome>` can still find
-    # that genome's step outputs (e.g. GraftM markers, Prodigal GFF) in `<run>/`.
-    if base.parent.name == PER_GENOME_DIR and (name in _GENOME_STEP_TEMPLATES or name.startswith("dbcan/")):
+    # Commands pointed at `<run>/.per_genome/<genome>` resolve both step outputs
+    # under `<run>/` and per-genome intermediates under `<run>/.per_genome/<genome>`.
+    if base.parent.name == PER_GENOME_DIR:
         return output_path(base.parents[1], name, genome=base.name)
     return output_path(base, name)
 
@@ -107,6 +106,6 @@ def read_path(directory, name: str, *, genome: str | None = None) -> Path:
 def annotation_directory(annotation_table) -> Path:
     """Run directory (or per-genome directory) for a consensus annotation table."""
     parent = Path(annotation_table).parent
-    if parent.name == ANNOTATIONS_DIR:
+    if parent.name == ANNOTATIONS_DIR and parent.parent.name != PER_GENOME_DIR:
         return parent.parent
     return parent

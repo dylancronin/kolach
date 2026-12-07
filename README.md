@@ -120,7 +120,7 @@ When every genome has finished, `kolach` writes combined tables under `annotatio
 | --- | --- |
 | `<output-dir>/` | `kolach_run.json` (run manifest). |
 | `annotations/` | Gene-level consensus: `kolach_annotations.tsv` and `kolach_evidence.tsv` (with embedded `genome` and `source_gene_id` columns for multi-genome runs). |
-| `metabolism/` | Genome-level calls (with `--add-specialisations`): `kolach_specialisations.tsv`, `kolach_metabolic_pathways.tsv`, `kolach_kegg_modules.tsv`, `kolach_cazy_substrates.tsv`, `kolach_product_refined.tsv`, `kolach_specialisation_assessment.tsv`, `kolach_specialisation_metadata.json`, and optional `kolach_kegg_module_matrix.tsv`. |
+| `metabolism/` | Genome-level calls (with `--add-specialisations`): `kolach_specialisations.tsv`, `kolach_metabolic_pathways.tsv`, `kolach_kegg_modules.tsv`, `kolach_cazy_substrates.tsv`, `kolach_product_refined.tsv`, `kolach_specialisation_assessment.tsv`, `kolach_graftm_markers.tsv`, `kolach_specialisation_metadata.json`, and optional `kolach_kegg_module_matrix.tsv`. |
 | `visualizations/` | Interactive HTML reports: `kolach_pathways.html` (`--add-report` / `kolach report`) and `kolach_genome_plot.html` (`kolach plot-genome`). |
 | `genes/` | Predicted genes from `--genome-fasta`: `proteins.faa`, `genes.fna`, `genes.gff` (single genome) or `<genome>.{faa,fna,gff}` (multi-genome). |
 | `tools/` | Optional per-tool intermediates (kept only with `--keep-tool-outputs`, or `tools/dbcan/` with `--dbcan-keep-raw`): `kofam/`, `eggnog/`, `deepkoala/`, `dbcan/`, `graftm/`. |
@@ -225,7 +225,7 @@ kolach compare \
 
 Inputs:
 - `--annotation-table`: one `kolach_annotations.tsv` that covers every genome, for example from a single `annotate` run on several genomes.
-- `--gene-genome-map` (TSV with `gene_id` and `genome` columns, such as the `kolach_gene_genome_map.tsv` a multi-genome `annotate` run writes) or `--genome-column` (a column of the annotation table; default `genome`) assigns genes to genomes.
+- `--gene-genome-map` (TSV with `gene_id` and `genome` columns) or `--genome-column` (a column of the annotation table; default `genome`, which a multi-genome `annotate` run embeds automatically) assigns genes to genomes.
 - `--groups`: an anvi'o groups-txt file: a TSV with a header row, genome names in the first column (any header, e.g. `item`), and a `group` column. At least two groups are required. Genomes without a group are not compared, but, as in anvi'o, a feature found only in them is still reported with no presence in any group (score 0, p-value 1), and it counts towards the q-values. With `--include-ungrouped`, those genomes are compared as an extra group named `UNGROUPED`. This option is kolach's own: anvi'o's `--include-ungrouped` has no effect in its across-genomes program.
 - `--features` (default `ko`):
   - `ko`: KOs in `--ko-column` (default `accepted_ko`).

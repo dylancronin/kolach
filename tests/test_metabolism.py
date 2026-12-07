@@ -575,6 +575,32 @@ class TestInputsAndOutputs(unittest.TestCase):
         _, product = read_product(rerun / "kolach_product_refined.tsv")
         self.assertTrue(product["MAG"]["CAZy-Starch_glycogen"])
         self.assertFalse((directory / "kolach_product_refined.tsv").exists())
+        # Multi-genome run: embedded genome column + combined markers in metabolism/.
+        multi = self.tmp / "multi_results"
+        multi.mkdir()
+        multi_ann = output_path(multi, "kolach_annotations.tsv")
+        multi_ann.parent.mkdir(parents=True, exist_ok=True)
+        multi_ann.write_text(
+            "gene_id\tgenome\tsource_gene_id\taccepted_ko\talternative_kos\tdbcan_family_ec\n"
+            "A__g1\tA\tg1\tK10944\t-\tGH13;EC:3.2.1.1\n"
+            "B__g1\tB\tg1\t-\t-\t-\n"
+        )
+        multi_markers = output_path(multi, "kolach_graftm_markers.tsv")
+        multi_markers.parent.mkdir(parents=True, exist_ok=True)
+        multi_markers.write_text(
+            "gene_id\tgenome\tsource_gene_id\tpackage\tgate_ko\tgate_source\tplacement\tmarker\tfeature\tstatus\tunresolved_reason\n"
+            "A__g1\tA\tg1\tamoA_pmoA\tK10944\taccepted\tRoot; pmoA_Mixed\tpmoA\tK109440\trefined\t\n"
+        )
+        multi_meta = output_path(multi, "kolach_specialisation_metadata.json")
+        multi_meta.write_text(json.dumps({"genome_id": None, "genome_column": "genome"}))
+        multi_rerun = self.tmp / "multi_rerun"
+        with patch.object(sys, "argv", ["kolach", "specialise", "--annotation-dir", str(multi),
+                                        "--output-dir", str(multi_rerun)]), patch("sys.stdout", new_callable=io.StringIO):
+            main()
+        _, multi_product = read_product(multi_rerun / "kolach_product_refined.tsv")
+        self.assertEqual(set(multi_product), {"A", "B"})
+        self.assertTrue(multi_product["A"]["CAZy-Starch_glycogen"])
+        self.assertFalse(multi_product["B"]["CAZy-Starch_glycogen"])
         for argv in [["kolach", "annotate", "--protein-fasta", "a.faa", "--database-dir", "db", "--genome-id", "X"],
                      ["kolach", "annotate", "--protein-fasta", "a.faa", "--database-dir", "db",
                       "--add-specialisations", "--markers", "m.tsv"],
@@ -693,7 +719,7 @@ else:
 
             run()
             metabolism = out / "metabolism"
-            with open(out / "tools/graftm/markers.tsv") as handle:
+            with open(metabolism / "kolach_graftm_markers.tsv") as handle:
                 markers = list(csv.DictReader(handle, delimiter="\t"))
             self.assertEqual([(m["gene_id"], m["marker"], m["status"]) for m in markers], [("001", "pmoA", "refined")])
             names, product = read_product(metabolism / "kolach_product_refined.tsv")

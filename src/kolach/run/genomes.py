@@ -13,14 +13,12 @@ import json
 from pathlib import Path
 import re
 
-from kolach.run.layout import ANNOTATIONS, output_path
+from kolach.run.layout import ANNOTATIONS, output_path, read_path
 
 FASTA_SUFFIXES = (".faa", ".fa", ".fasta", ".fas", ".fna", ".ffn", ".frn", ".fn", ".pep", ".aa", ".prot", ".protein")
 COMPRESSED_SUFFIXES = (".gz", ".gzip")
 GENE_ID_SEPARATOR = "__"
-GENOMES_DIR = "genomes"
-GENE_MAP_FILE = "kolach_gene_genome_map.tsv"
-GENE_MAP_COLUMNS = ["gene_id", "genome", "source_gene_id"]
+MARKERS_TABLE = "kolach_graftm_markers.tsv"
 # Per-genome tables combined with prefixed gene IDs (first column gene_id).
 GENE_TABLES = (ANNOTATIONS, "kolach_evidence.tsv")
 # Per-genome specialisation tables combined as they are (one block of rows per genome).
@@ -200,8 +198,8 @@ def combine_genome_table(paths, output) -> None:
             out.writelines(line if line.endswith("\n") else line + "\n" for line in lines[1:])
 
 
-def combine_specialisation_metadata(sources, combined_annotations, output) -> None:
-    """Write combined specialisation metadata pointing at the combined annotation table."""
+def combine_specialisation_metadata(sources, combined_annotations, output, *, combined_markers=None) -> None:
+    """Write combined specialisation metadata pointing at the combined run tables."""
     combined_annotations = Path(combined_annotations).resolve()
     base = json.loads(Path(sources[0]).read_text(encoding="utf-8"))
     base["genome_id"] = None
@@ -211,6 +209,12 @@ def combine_specialisation_metadata(sources, combined_annotations, output) -> No
         "path": str(combined_annotations),
         "sha256": hashlib.sha256(combined_annotations.read_bytes()).hexdigest(),
     }
+    if combined_markers is not None and Path(combined_markers).is_file():
+        combined_markers = Path(combined_markers).resolve()
+        inputs["markers"] = {
+            "path": str(combined_markers),
+            "sha256": hashlib.sha256(combined_markers.read_bytes()).hexdigest(),
+        }
     base["inputs"] = inputs
     Path(output).write_text(json.dumps(base, indent=2) + "\n", encoding="utf-8")
 
@@ -224,15 +228,16 @@ def combine_genomes(genome_names, run_dirs, output_dir, tables, *, organized=Fal
     for name in tables:
         sources = [
             Path(run_dir) / name if (Path(run_dir) / name).is_file()
-            else output_path(run_dir, name, organized=organized)
+            else (read_path(run_dir, name) if organized else output_path(run_dir, name, organized=False))
             for run_dir in run_dirs
         ]
         destination = output_path(output_dir, name, organized=organized)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if name in GENE_TABLES:
+        if name in GENE_TABLES or name == MARKERS_TABLE:
             combine_gene_table(list(zip(genome_names, sources)), destination)
         elif name == "kolach_specialisation_metadata.json":
+            combined_markers = output_path(output_dir, MARKERS_TABLE, organized=organized)
             combine_specialisation_metadata(sources, output_path(output_dir, ANNOTATIONS, organized=organized),
-                                            destination)
+                                            destination, combined_markers=combined_markers)
         else:
             combine_genome_table(sources, destination)
