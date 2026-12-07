@@ -1,7 +1,7 @@
 """Gene positions on contigs for the report's circular genome plot.
 
 Positions come from a GFF3 of the genes (Prodigal's own output, which
-`kolach annotate --genome-fasta` writes as `prodigal/genes.gff`, or another
+`kolach annotate --genome-fasta` writes as `genes/genes.gff` or `genes/<genome>.gff`, or another
 caller's such as DRAM's `genes.gff`). A gene is matched to the run's gene IDs by
 its `ID` attribute or, for Prodigal's native `ID=<n>_<k>`, by `<contig>_<k>` (the
 protein name Prodigal writes); in a multi-genome run either may carry the
@@ -113,15 +113,14 @@ def _gc_windows(path, contigs: set, window: int) -> dict[str, list]:
 def default_gffs(input_dir: Path, source_names=None) -> list[tuple[Path, str]]:
     """The run's own Prodigal GFFs: (path, gene ID prefix)."""
     root = read_path(input_dir, PRODIGAL_GFF)
-    found = [(root, "")] if root.is_file() and (source_names is None or len(source_names) == 1) else []
-    if source_names is None or len(source_names) > 1:
-        for gff in sorted((input_dir / GENES_DIR).glob("*.gff")):
-            if gff == root:
-                continue
-            name = gff.stem
-            if source_names is None or name in source_names:
-                found.append((gff, name + GENE_ID_SEPARATOR))
-    return found
+    gffs = sorted((input_dir / GENES_DIR).glob("*.gff"))
+    if source_names is not None and len(source_names) > 1:
+        return [(gff, gff.stem + GENE_ID_SEPARATOR) for gff in gffs if gff.stem in source_names]
+    if source_names is not None and len(source_names) == 1:
+        return [(root, "")] if root.is_file() else []
+    if gffs == [root]:
+        return [(root, "")]
+    return [(gff, gff.stem + GENE_ID_SEPARATOR) for gff in gffs]
 
 
 def _source_owner(path, stem, owners, matches):

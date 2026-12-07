@@ -8,7 +8,7 @@ rule annotate_graftm:
         packages=f"{GRAFTM_DIR}/.download_complete",
         placements=str(PLACEMENTS_FILE)
     output:
-        markers=tool_output(run_output("kolach_graftm_markers.tsv")),
+        markers=tool_output(run_output("kolach_graftm_markers.tsv")) if MULTI_GENOME else run_output("kolach_graftm_markers.tsv"),
         log=tool_output(run_output("kolach_graftm_markers.tsv.log"))
     params:
         package_dir=GRAFTM_DIR

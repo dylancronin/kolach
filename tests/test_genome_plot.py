@@ -99,6 +99,19 @@ class TestGenomeLayout(unittest.TestCase):
         layout = report_genome.genome_layout(self.dir, genome_of, ["bin2"], {"bin2__geneC2"}, gffs=[self.dir / "o.gff"])
         self.assertEqual(layout["bin2"]["genes"], {"bin2__geneC2": [0, 700, 1600, -1]})
 
+    def test_multi_genome_named_genes_is_not_dropped(self):
+        for name in ("genes", "other"):
+            gff = output_path(self.dir, report_genome.PRODIGAL_GFF, genome=name)
+            gff.parent.mkdir(parents=True, exist_ok=True)
+            gff.write_text(PRODIGAL_GFF)
+        genome_of = {"genes__ctgA_1": "genes", "other__ctgA_1": "other"}
+        layout = report_genome.genome_layout(self.dir, genome_of, ["genes", "other"], set(genome_of),
+                                             source_names={"genes", "other"})
+        self.assertEqual(set(layout), {"genes", "other"})
+        self.assertIn("genes__ctgA_1", layout["genes"]["genes"])
+        layout_no_manifest = report_genome.genome_layout(self.dir, genome_of, ["genes", "other"], set(genome_of))
+        self.assertEqual(set(layout_no_manifest), {"genes", "other"})
+
     def test_separate_fastas_with_shared_contig_names(self):
         for name, end in (("A", 900), ("B", 9000)):
             gff = output_path(self.dir, report_genome.PRODIGAL_GFF, genome=name)

@@ -80,7 +80,7 @@ class TestCombineGenomes(unittest.TestCase):
                          "gene_id\tgenome\tsource_gene_id\tko\nA__g1\tA\tg1\tK00001\n")
         self.assertEqual((self.dir / "kolach_specialisations.tsv").read_text(),
                          "genome\tspecialisation\nA\tnone\nB\tcopiotroph\n")
-        self.assertFalse((self.dir / genomes.GENE_MAP_FILE).exists())
+        self.assertFalse((self.dir / "kolach_gene_genome_map.tsv").exists())
         # Per-genome tables are left as each genome's own run wrote them.
         self.assertEqual((a / "kolach_annotations.tsv").read_text(), header + "g1\tK00001\tx\ng2\t-\t\n")
 
@@ -95,7 +95,7 @@ class TestCombineGenomes(unittest.TestCase):
                          'A__g2\tA\tg2\t"two\nlines"\n'
                          'A__g3\tA\tg3\tlast\n'
                          'B__g1\tB\tg1\tx\n')
-        self.assertFalse((self.dir / genomes.GENE_MAP_FILE).exists())
+        self.assertFalse((self.dir / "kolach_gene_genome_map.tsv").exists())
 
     def test_rejects_mismatched_columns_and_prefix_collisions(self):
         a = self.run_dir("a__b", {"kolach_annotations.tsv": "gene_id\tko\nc\tK1\n"})
@@ -105,6 +105,52 @@ class TestCombineGenomes(unittest.TestCase):
         c = self.run_dir("c", {"kolach_annotations.tsv": "gene_id\tko\tdefinition\nx\tK1\t\n"})
         with self.assertRaisesRegex(ValueError, "different columns"):
             genomes.combine_genomes(["a__b", "c"], [a, c], self.dir, ["kolach_annotations.tsv"])
+
+
+    def test_combine_markers_and_metadata_in_organized_layout(self):
+        from kolach.run import layout
+
+        for name, gene in (("A", "g1"), ("B", "g2")):
+            per_genome = self.dir / layout.PER_GENOME_DIR / name
+            per_genome.mkdir(parents=True)
+            (per_genome / "kolach_annotations.tsv").write_text(f"gene_id\taccepted_ko\n{gene}\tK10944\n")
+            markers = layout.output_path(self.dir, genomes.MARKERS_TABLE, genome=name)
+            markers.parent.mkdir(parents=True, exist_ok=True)
+            markers.write_text(
+                "gene_id\tpackage\tgate_ko\tgate_source\tplacement\tmarker\tfeature\tstatus\tunresolved_reason\n"
+                f"{gene}\tamoA_pmoA\tK10944\taccepted\tRoot; pmoA\tpmoA\tK109440\trefined\t\n"
+            )
+            (per_genome / "kolach_specialisation_metadata.json").write_text(
+                '{"genome_id": "' + name + '", "inputs": {"annotations": {"path": "x"}, "markers": {"path": "y"}}}\n'
+            )
+        run_dirs = [self.dir / layout.PER_GENOME_DIR / name for name in ("A", "B")]
+        genomes.combine_genomes(
+            ["A", "B"], run_dirs, self.dir,
+            ["kolach_annotations.tsv", genomes.MARKERS_TABLE, "kolach_specialisation_metadata.json"],
+            organized=True,
+        )
+        combined_markers = layout.output_path(self.dir, genomes.MARKERS_TABLE)
+        self.assertEqual(combined_markers, self.dir / "metabolism" / "kolach_graftm_markers.tsv")
+        self.assertIn("A__g1\tA\tg1\tamoA_pmoA", combined_markers.read_text())
+        self.assertIn("B__g2\tB\tg2\tamoA_pmoA", combined_markers.read_text())
+        import json
+        meta = json.loads(layout.output_path(self.dir, "kolach_specialisation_metadata.json").read_text())
+        self.assertIsNone(meta["genome_id"])
+        self.assertEqual(meta["genome_column"], "genome")
+        self.assertEqual(meta["inputs"]["markers"]["path"], str(combined_markers.resolve()))
+        self.assertTrue(meta["inputs"]["markers"]["sha256"])
+
+    def test_layout_per_genome_and_colliding_genome_names(self):
+        from kolach.run import layout
+
+        per_genome = self.dir / layout.PER_GENOME_DIR / "annotations"
+        self.assertEqual(layout.read_path(per_genome, "kolach_annotations.tsv"), per_genome / "kolach_annotations.tsv")
+        self.assertEqual(layout.read_path(per_genome, "kolach_specialisation_metadata.json"),
+                         per_genome / "kolach_specialisation_metadata.json")
+        self.assertEqual(layout.read_path(per_genome, "kolach_graftm_markers.tsv"),
+                         self.dir / "tools" / "graftm" / "annotations.tsv")
+        self.assertEqual(layout.annotation_directory(per_genome / "kolach_annotations.tsv"), per_genome)
+        self.assertEqual(layout.annotation_directory(self.dir / "annotations" / "kolach_annotations.tsv"), self.dir)
 
 
 if __name__ == "__main__":

@@ -530,8 +530,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     report_parser.add_argument(
         "-a", "--annotation-dir", required=True,
-        help="Output directory of `kolach annotate` (reads kolach_annotations.tsv, kolach_evidence.tsv and, "
-             "when present, kolach_kegg_modules.tsv and kolach_gene_genome_map.tsv).")
+        help="Output directory of `kolach annotate` (reads annotations/kolach_annotations.tsv, "
+             "annotations/kolach_evidence.tsv and, when present, metabolism/ tables).")
     report_parser.add_argument(
         "-D", "--database-dir", required=True,
         help="Directory containing kegg_maps.json (from `kolach download`; `--refresh-kegg` adds it to an "
@@ -546,7 +546,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Name of the run's one genome (default: the name the run recorded, else the directory name).")
     report_group.add_argument(
         "-G", "--gene-genome-map",
-        help="TSV with gene_id and genome columns (default: the run's kolach_gene_genome_map.tsv or the "
+        help="TSV with gene_id and genome columns (default: the embedded genome column or the "
              "map recorded by annotate or specialisation; otherwise all genes form one genome).")
 
     # Circular genome plot of a finished run. No Snakemake.
@@ -557,12 +557,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plot_parser.add_argument(
         "-a", "--annotation-dir", required=True,
-        help="Output directory of `kolach annotate` (reads kolach_annotations.tsv and, when present, the "
-             "specialisation tables and kolach_gene_genome_map.tsv).")
+        help="Output directory of `kolach annotate` (reads annotations/kolach_annotations.tsv and, when present, "
+             "the metabolism/ specialisation tables).")
     plot_parser.add_argument(
         "-F", "--gff", nargs="+",
-        help="GFF3 file(s) of the genes (default: the run's prodigal/genes.gff, written when annotate "
-             "predicted the genes). Genes are matched by their ID attribute, or Prodigal's <contig>_<n>.")
+        help="GFF3 file(s) of the genes (default: the run's genes/genes.gff or genes/<genome>.gff, written "
+             "when annotate predicted the genes). Genes are matched by their ID attribute, or Prodigal's <contig>_<n>.")
     plot_parser.add_argument(
         "-c", "--contigs", nargs="+",
         help="Contig FASTA file(s), for exact contig lengths and the GC ring (default: lengths from the GFF).")
@@ -579,7 +579,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Name of the run's one genome (default: the name the run recorded, else the directory name).")
     plot_group.add_argument(
         "-G", "--gene-genome-map",
-        help="TSV with gene_id and genome columns (default: the run's kolach_gene_genome_map.tsv or the "
+        help="TSV with gene_id and genome columns (default: the embedded genome column or the "
              "map recorded by annotate or specialisation).")
 
     # Functional enrichment across groups of genomes (anvi'o's
@@ -976,7 +976,7 @@ def main(argv=None):
             parser.error(str(exc))
         if len(args.genomes) > 1 and (args.genome_id or args.gene_genome_map):
             parser.error("--genome-id and --gene-genome-map apply to a single input FASTA; with several, "
-                         "each FASTA is one genome and kolach writes kolach_gene_genome_map.tsv")
+                         "each FASTA is one genome and kolach embeds genome and source_gene_id columns")
         if args.databases is None:
             try:
                 args.databases = downloaded_databases(args.database_dir, args.deepkoala_release, args.eggnog_mode)
@@ -1122,18 +1122,19 @@ def main(argv=None):
             for path in (annotations, markers):
                 if not path.is_file():
                     raise FileNotFoundError(f"{path} not found; run `kolach annotate --add-specialisations` first")
-            genome_id, genome_map = args.genome_id, args.gene_genome_map
+            genome_id, genome_map, genome_column = args.genome_id, args.gene_genome_map, None
             metadata = read_path(directory, "kolach_specialisation_metadata.json")
             recorded = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
             if genome_id is None and genome_map is None:
                 # Reuse the grouping the annotate run recorded.
                 genome_id = recorded.get("genome_id")
+                genome_column = recorded.get("genome_column")
                 genome_map = (recorded.get("inputs", {}).get("genome_map") or {}).get("path")
-                if genome_id is None and genome_map is None:
+                if genome_id is None and genome_map is None and genome_column is None:
                     raise ValueError("No recorded genome; give --genome-id or --gene-genome-map")
             paths = specialise(
                 annotations, args.output_dir,
-                genome_id=genome_id, gene_genome_map=genome_map,
+                genome_id=genome_id, genome_column=genome_column, gene_genome_map=genome_map,
                 markers=markers, cazy_from_dbcan=True,
                 reaction_threshold=args.reaction_threshold, ko_threshold=args.ko_threshold,
                 reactions_file=args.reactions_file, pathways_file=args.pathways_file,
