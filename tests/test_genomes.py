@@ -72,12 +72,15 @@ class TestCombineGenomes(unittest.TestCase):
         genomes.combine_genomes(["A", "B"], [a, b], self.dir,
                                 ["kolach_annotations.tsv", "kolach_evidence.tsv", "kolach_specialisations.tsv"])
         self.assertEqual((self.dir / "kolach_annotations.tsv").read_text(),
-                         header + 'A__g1\tK00001\tx\nA__g2\t-\t\n"B__g""1"\tK00002\ty\n')
-        self.assertEqual((self.dir / "kolach_evidence.tsv").read_text(), "gene_id\tko\nA__g1\tK00001\n")
+                         'gene_id\tgenome\tsource_gene_id\taccepted_ko\tdefinition\n'
+                         'A__g1\tA\tg1\tK00001\tx\n'
+                         'A__g2\tA\tg2\t-\t\n'
+                         '"B__g""1"\tB\t"g""1"\tK00002\ty\n')
+        self.assertEqual((self.dir / "kolach_evidence.tsv").read_text(),
+                         "gene_id\tgenome\tsource_gene_id\tko\nA__g1\tA\tg1\tK00001\n")
         self.assertEqual((self.dir / "kolach_specialisations.tsv").read_text(),
                          "genome\tspecialisation\nA\tnone\nB\tcopiotroph\n")
-        self.assertEqual((self.dir / genomes.GENE_MAP_FILE).read_text(),
-                         'gene_id\tgenome\tsource_gene_id\nA__g1\tA\tg1\nA__g2\tA\tg2\n"B__g""1"\tB\t"g""1"\n')
+        self.assertFalse((self.dir / genomes.GENE_MAP_FILE).exists())
         # Per-genome tables are left as each genome's own run wrote them.
         self.assertEqual((a / "kolach_annotations.tsv").read_text(), header + "g1\tK00001\tx\ng2\t-\t\n")
 
@@ -87,9 +90,12 @@ class TestCombineGenomes(unittest.TestCase):
         b = self.run_dir("B", {"kolach_annotations.tsv": "gene_id\tdefinition\ng1\tx\n"})
         genomes.combine_genomes(["A", "B"], [a, b], self.dir, ["kolach_annotations.tsv"])
         self.assertEqual((self.dir / "kolach_annotations.tsv").read_bytes().decode(),
-                         'gene_id\tdefinition\nA__g1\tfoo\u2028bar\x0cbaz\nA__g2\t"two\nlines"\nA__g3\tlast\n'
-                         'B__g1\tx\n')
-        self.assertEqual((self.dir / genomes.GENE_MAP_FILE).read_text().count("\n"), 5)
+                         'gene_id\tgenome\tsource_gene_id\tdefinition\n'
+                         'A__g1\tA\tg1\tfoo\u2028bar\x0cbaz\n'
+                         'A__g2\tA\tg2\t"two\nlines"\n'
+                         'A__g3\tA\tg3\tlast\n'
+                         'B__g1\tB\tg1\tx\n')
+        self.assertFalse((self.dir / genomes.GENE_MAP_FILE).exists())
 
     def test_rejects_mismatched_columns_and_prefix_collisions(self):
         a = self.run_dir("a__b", {"kolach_annotations.tsv": "gene_id\tko\nc\tK1\n"})

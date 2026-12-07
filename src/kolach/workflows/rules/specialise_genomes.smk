@@ -35,7 +35,7 @@ rule specialise_genomes:
         kegg_modules=str(DB_DIR / MODULES_CACHE),
         rules=SPECIALISATION_RULES
     output:
-        [run_output(filename) for filename in SPECIALISATION_FILES]
+        [stage_output(run_output(filename)) for filename in SPECIALISATION_FILES]
     params:
         # Config used only inside run is invisible to Snakemake's change tracking.
         # Several genomes: each genome's run is specialised on its own, as that genome.
@@ -47,7 +47,7 @@ rule specialise_genomes:
     run:
         specialise(
             input.annotations, annotation_directory(input.annotations),
-            organized=True,
+            organized=not MULTI_GENOME,
             genome_id=params.genome_id,
             gene_genome_map=params.genome_map,
             markers=input.markers,

@@ -1,4 +1,4 @@
-from kolach.run.genomes import GENE_MAP_FILE, genome_name
+from kolach.run.genomes import genome_name
 from kolach.kegg.maps import MAPS_CACHE
 from kolach.metabolism.cazy import RULE_SHEETS
 from kolach.metabolism.modules import MODULES_CACHE, MODULES_TABLE
@@ -17,11 +17,10 @@ REPORT_DATABASES += [str(path) for path in (DB_DIR / "ko00001.json", DB_DIR / MO
 REPORT_RESOURCES = [str(path) for path in (TEMPLATE, DAGRE, RULES_DIR / "reactions.tsv",
                                           RULES_DIR / "pathways.tsv", *RULE_SHEETS.values())]
 if ADD_SPECIALISATIONS:
-    REPORT_TABLES += [combined_output(name) for name in (MODULES_TABLE, PATHWAYS_TABLE, LABELS_TABLE, CAZY_TABLE)]
-    REPORT_TABLES += per_genome([run_output(name) for name in (SPECIALISATION_METADATA, MARKERS_TABLE)])
-if MULTI_GENOME:
-    REPORT_TABLES.append(combined_output(GENE_MAP_FILE))
-elif config.get("gene_genome_map"):
+    REPORT_TABLES += [combined_output(name) for name in (MODULES_TABLE, PATHWAYS_TABLE, LABELS_TABLE,
+                                                         CAZY_TABLE, SPECIALISATION_METADATA)]
+    REPORT_TABLES += per_genome([run_output(MARKERS_TABLE)])
+if not MULTI_GENOME and config.get("gene_genome_map"):
     REPORT_TABLES.append(str(Path(config["gene_genome_map"]).expanduser().resolve()))
 
 rule build_report:

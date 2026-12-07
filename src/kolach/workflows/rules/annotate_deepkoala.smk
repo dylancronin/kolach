@@ -15,7 +15,7 @@ rule annotate_deepkoala:
         # the release that produced the table).
         models=deepkoala_models
     output:
-        tsv=run_output("deepkoala_annotations.tsv")
+        tsv=tool_output(run_output("deepkoala_annotations.tsv"))
     threads:
         int(config.get("threads", 1))
     resources:

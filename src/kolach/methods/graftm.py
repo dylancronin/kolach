@@ -316,7 +316,7 @@ def annotate(protein_fasta, annotation_table, package_dir, output, threads=1, wo
     gated = gate_genes(annotation_table)
     sequences = read_fasta(protein_fasta, {gene for genes in gated.values() for gene, _ in genes})
     output = Path(output)
-    workdir = Path(workdir or output.parent / ".graftm_work")
+    workdir = Path(workdir or output.parent / f".{output.name}.work")
     if workdir.exists():
         shutil.rmtree(workdir)
     workdir.mkdir(parents=True)

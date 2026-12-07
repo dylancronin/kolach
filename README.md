@@ -94,7 +94,7 @@ kolach annotate \
 
 By default `annotate` uses every annotation database (kofam, eggnog, deepkoala, dbcan) already downloaded in `--database-dir`, and prints the list it picked. Pass `--databases` to run only some of them, e.g. `--databases kofam eggnog`.
 
-To start from a nucleotide genome FASTA instead of predicted proteins, pass `--genome-fasta` in place of `--protein-fasta`. `kolach` will first run `pprodigal` (`prodigal -p meta`) in parallel to write `prodigal/proteins.faa`, `prodigal/genes.fna`, and `prodigal/genes.gff`, then annotate the predicted proteins. The terminal `*` stop codon is removed from `prodigal/proteins.faa`, so the proteins match stop-free inputs (DeepKOALA would otherwise read `*` as an unknown residue). A `--gene-genome-map` must use the predicted gene IDs (`<contig>_<n>`); it is checked as soon as gene prediction finishes.
+To start from a nucleotide genome FASTA instead of predicted proteins, pass `--genome-fasta` in place of `--protein-fasta`. `kolach` will first run `pprodigal` (`prodigal -p meta`) in parallel to write `genes/proteins.faa`, `genes/genes.fna`, and `genes/genes.gff` (or `genes/<genome>.{faa,fna,gff}` for several genomes), then annotate the predicted proteins. The terminal `*` stop codon is removed from the predicted proteins, so they match stop-free inputs (DeepKOALA would otherwise read `*` as an unknown residue). A `--gene-genome-map` must use the predicted gene IDs (`<contig>_<n>`); it is checked as soon as gene prediction finishes.
 
 #### Several genomes in one run
 
@@ -106,34 +106,32 @@ kolach annotate --genome-fasta bins/ --database-dir /path/to/databases --output-
 
 Each FASTA is one genome, named after its file without the FASTA suffix (`bins/mag_01.fna.gz` → `mag_01`). Names must be unique, must not start with `.`, and must not contain whitespace, braces or quotes; hidden files in a directory are skipped.
 
-Each genome is annotated on its own, in `genomes/<genome>/`, by the same steps and settings as `kolach annotate` on that FASTA alone: gene prediction, every annotation tool, integration, pathways and specialisation (the genome ID is the genome's name). A genome's results therefore do not depend on which other genomes are in the run: its files in `genomes/<genome>/` are the same as a run on that FASTA alone would write, including KOfam E-values, which depend on the number of proteins searched. Under `--executor slurm`, every step of every genome is its own job, so genomes run in parallel. Each genome repeats each tool's start-up (loading the KOfam profiles, the eggNOG and DeepKOALA databases), which is the cost of keeping genomes independent.
+Each genome is annotated on its own, by the same steps and settings as `kolach annotate` on that FASTA alone: gene prediction, every annotation tool, integration, pathways and specialisation (the genome ID is the genome's name). A genome's results therefore do not depend on which other genomes are in the run, including KOfam E-values, which depend on the number of proteins searched. Under `--executor slurm`, every step of every genome is its own job, so genomes run in parallel. Each genome repeats each tool's start-up (loading the KOfam profiles, the eggNOG and DeepKOALA databases), which is the cost of keeping genomes independent.
 
-When every genome has finished, `kolach` writes combined tables under the output directory:
-- `kolach_annotations.tsv` and `kolach_evidence.tsv`: every genome's rows, in input order, with gene IDs `<genome>__<gene>` so they are unique across genomes. All other values are copied unchanged.
-- `kolach_gene_genome_map.tsv` (`gene_id`, `genome`, `source_gene_id`): maps each combined gene ID to its genome and original ID. Pass it to `kolach compare --gene-genome-map`.
-- With `--add-specialisations`: `kolach_specialisations.tsv`, `kolach_metabolic_pathways.tsv`, `kolach_kegg_modules.tsv`, `kolach_product_refined.tsv`, `kolach_specialisation_assessment.tsv`, `kolach_cazy_substrates.tsv` (and the module matrix with `--write-matrices`), concatenated. These already have a `genome` column; gene IDs inside them (e.g. `genes` in the CAZy table) are each genome's own IDs. Per-tool tables, GraftM markers and the specialisation metadata stay in `genomes/<genome>/`; run `kolach specialise --annotation-dir kolach_output/genomes/<genome>` to re-evaluate one genome.
+When every genome has finished, `kolach` writes combined tables under `annotations/` and `metabolism/`:
+- `annotations/kolach_annotations.tsv` and `annotations/kolach_evidence.tsv`: every genome's rows, in input order, with gene IDs `<genome>__<gene>` alongside embedded `genome` and `source_gene_id` columns (no separate gene-genome map file is needed for `kolach compare` or `kolach specialise`). All other values are copied unchanged.
+- With `--add-specialisations`: `metabolism/kolach_specialisations.tsv`, `metabolism/kolach_metabolic_pathways.tsv`, `metabolism/kolach_kegg_modules.tsv`, `metabolism/kolach_product_refined.tsv`, `metabolism/kolach_specialisation_assessment.tsv`, `metabolism/kolach_cazy_substrates.tsv`, `metabolism/kolach_specialisation_metadata.json` (and `metabolism/kolach_kegg_module_matrix.tsv` with `--write-matrices`). Per-genome intermediates are removed automatically once combined.
 
 `--genome-id` and `--gene-genome-map` are for a single input FASTA and are rejected with several. A single FASTA, given directly or as the only FASTA in a directory, uses the same layout directly under `--output-dir`.
 
 #### Output layout
 
-| Directory | Files |
+| Location | Files |
 | --- | --- |
-| `annotations/` | Per-tool KOfam, DeepKOALA, eggNOG and dbCAN TSVs. With `--dbcan-keep-raw`, this also holds dbCAN evidence and metadata, with native outputs in `annotations/dbcan/`. |
-| `annotations/consensus/` | `kolach_annotations.tsv`, `kolach_evidence.tsv`, and the gene-to-genome map for combined runs. |
-| `annotations/graftm/` | Marker TSV and GraftM log. |
-| `metabolism/` | EMERGE pathway and CAZy substrate calls. |
-| `metabolism/kegg/` | KEGG module completeness and the optional matrix. |
-| `metabolism/specialisations/` | Genome labels, assessment, product matrix and per-genome metadata. |
-| `prodigal/` | `genes.fna`, `genes.gff` and `proteins.faa` for genome FASTA input. |
+| `<output-dir>/` | `kolach_run.json` (run manifest). |
+| `annotations/` | Gene-level consensus: `kolach_annotations.tsv` and `kolach_evidence.tsv` (with embedded `genome` and `source_gene_id` columns for multi-genome runs). |
+| `metabolism/` | Genome-level calls (with `--add-specialisations`): `kolach_specialisations.tsv`, `kolach_metabolic_pathways.tsv`, `kolach_kegg_modules.tsv`, `kolach_cazy_substrates.tsv`, `kolach_product_refined.tsv`, `kolach_specialisation_assessment.tsv`, `kolach_specialisation_metadata.json`, and optional `kolach_kegg_module_matrix.tsv`. |
+| `visualizations/` | Interactive HTML reports: `kolach_pathways.html` (`--add-report` / `kolach report`) and `kolach_genome_plot.html` (`kolach plot-genome`). |
+| `genes/` | Predicted genes from `--genome-fasta`: `proteins.faa`, `genes.fna`, `genes.gff` (single genome) or `<genome>.{faa,fna,gff}` (multi-genome). |
+| `tools/` | Optional per-tool intermediates (kept only with `--keep-tool-outputs`, or `tools/dbcan/` with `--dbcan-keep-raw`): `kofam/`, `eggnog/`, `deepkoala/`, `dbcan/`, `graftm/`. |
 
-For multiple genomes, each `genomes/<genome>/` uses this layout. The run root holds the combined consensus and metabolism tables, optional HTML report, and run manifest. For a single genome, the run root holds the per-tool and prediction outputs as well. Use a fresh output directory when rerunning an older flat run. `report`, `plot-genome`, and `specialise` can read either layout.
+Use a fresh output directory when rerunning an older run.
 
 #### Run manifest
 
 When the workflow succeeds, `annotate` writes `kolach_run.json` to `--output-dir`. It records the kolach version, the command line and workflow settings, the path and SHA-256 of each input FASTA, the databases used (each download manifest; KOfam `ko_list` SHA-256; the eggNOG database version; the DeepKOALA release and model; the dbCAN, GraftM, KEGG module and KEGG map caches when used), the versions of the packages and executables the run called, and the SHA-256 of each main output. Large database files (KOfam profiles, eggNOG and DIAMOND databases) are recorded by size and modification time rather than hashed. The manifest is deleted when a run starts and rewritten only on success, so if it is present, it describes the outputs next to it.
 
-A gzipped protein FASTA is decompressed to a temporary `input_proteins.faa` in the output directory (in `genomes/<genome>/` with several genomes), which the tools read and which is deleted when they finish.
+A gzipped protein FASTA is decompressed to a temporary `.input_proteins.faa` under `genes/` (`.<genome>.input.faa` with several genomes), which the tools read and which is deleted when they finish.
 
 Key options:
 - `--protein-fasta` / `--genome-fasta`: Input protein FASTA(s), or nucleotide genome FASTA(s), as files or directories (mutually exclusive; `--genome-fasta` runs `pprodigal -p meta` before annotation; several FASTAs are annotated together as described above).
@@ -159,9 +157,9 @@ Pre-computed annotation tables can be integrated directly:
 ```bash
 kolach integrate \
     --protein-fasta proteins.faa \
-    --kofam-table kolach_output/annotations/kofam_annotations.tsv \
-    --deepkoala-table kolach_output/annotations/deepkoala_annotations.tsv \
-    --eggnog-table kolach_output/annotations/eggnog_annotations.tsv \
+    --kofam-table kolach_output/tools/kofam/annotations.tsv \
+    --deepkoala-table kolach_output/tools/deepkoala/annotations.tsv \
+    --eggnog-table kolach_output/tools/eggnog/annotations.tsv \
     --output-file kolach_annotations.tsv \
     --evidence-file kolach_evidence.tsv \
     --database-dir /path/to/databases
@@ -216,13 +214,12 @@ Notes:
 
 ```bash
 kolach compare \
-    --annotation-table kolach_output/annotations/consensus/kolach_annotations.tsv \
-    --gene-genome-map kolach_output/annotations/consensus/kolach_gene_genome_map.tsv \
+    --annotation-table kolach_output/annotations/kolach_annotations.tsv \
     --groups groups.tsv \
     --features ko pathway cazy specialisation module \
     --database-dir /path/to/databases \
     --metabolic-pathways-table kolach_output/metabolism/kolach_metabolic_pathways.tsv \
-    --modules-table kolach_output/metabolism/kegg/kolach_kegg_modules.tsv \
+    --modules-table kolach_output/metabolism/kolach_kegg_modules.tsv \
     --output-dir kolach_compare
 ```
 
@@ -295,7 +292,7 @@ kolach plot-genome -a kolach_output -D /path/to/databases --gff genes.gff --cont
 
 ## Consensus & Integration Workflow
 
-`kolach` reconciles multi-tool outputs into `{output_dir}/annotations/consensus/kolach_annotations.tsv` (gene-level summary) and `{output_dir}/annotations/consensus/kolach_evidence.tsv` (long-form provenance).
+`kolach` reconciles multi-tool outputs into `{output_dir}/annotations/kolach_annotations.tsv` (gene-level summary) and `{output_dir}/annotations/kolach_evidence.tsv` (long-form provenance).
 
 ### Integration Logic
 

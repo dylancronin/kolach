@@ -229,7 +229,8 @@ def tool_versions(config: dict, predicted_genes: bool) -> dict:
 def run_outputs(config: dict, predicted_genes: bool) -> list[str]:
     """The names of the files one annotation run keeps, before applying the layout."""
     databases = list(config.get("databases") or [])
-    names = [table for db, table in TOOL_TABLES.items() if db in databases]
+    keep_tools = _truthy(config.get("keep_tool_outputs"))
+    names = [table for db, table in TOOL_TABLES.items() if db in databases] if keep_tools else []
     if "dbcan" in databases and _truthy(config.get("dbcan_keep_raw")):
         from kolach.methods.dbcan import RAW_OUTPUTS
 
@@ -240,8 +241,9 @@ def run_outputs(config: dict, predicted_genes: bool) -> list[str]:
     if _truthy(config.get("add_specialisations")):
         tables = [name for name in GENOME_TABLES
                   if name != "kolach_kegg_module_matrix.tsv" or _truthy(config.get("write_matrices"))]
-        names += ["kolach_graftm_markers.tsv", "kolach_graftm_markers.tsv.log",
-                  "kolach_specialisation_metadata.json", *tables]
+        if keep_tools:
+            names += ["kolach_graftm_markers.tsv", "kolach_graftm_markers.tsv.log"]
+        names += ["kolach_specialisation_metadata.json", *tables]
     return names
 
 
@@ -249,18 +251,19 @@ def output_records(config: dict, genomes, predicted_genes: bool) -> dict:
     """{path relative to the output directory: file record, or None if missing} for the run's outputs."""
     output_dir = Path(config["output_dir"]).expanduser().resolve()
     names = run_outputs(config, predicted_genes)
+    combined_names = {*GENE_TABLES, *GENOME_TABLES, "kolach_specialisation_metadata.json"}
     if len(genomes) > 1:
-        relative = [output_path(Path(GENOMES_DIR) / genome["name"], name)
-                    for genome in genomes for name in names]
-        relative += [output_path(".", name) for name in names if name in GENE_TABLES or name in GENOME_TABLES]
-        relative.append(output_path(".", GENE_MAP_FILE))
+        per_genome_names = [name for name in names if name not in combined_names]
+        relative = [output_path(".", name, genome=genome["name"])
+                    for genome in genomes for name in per_genome_names]
+        relative += [output_path(".", name) for name in names if name in combined_names]
     else:
         relative = [output_path(".", name) for name in names]
     if _truthy(config.get("add_report")):
         from kolach.report.viewer import REPORT_FILE
 
-        # One viewer for the whole run, beside the (combined) tables.
-        relative.append(Path(REPORT_FILE))
+        # One viewer for the whole run, under visualizations/.
+        relative.append(output_path(".", REPORT_FILE))
     return {path.as_posix(): _optional_file(output_dir / path) for path in relative}
 
 

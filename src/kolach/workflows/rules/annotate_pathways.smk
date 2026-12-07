@@ -10,7 +10,7 @@ rule annotate_pathways:
         # step; when it is missing, annotate_pathways downloads it.
         hierarchy=[str(DB_DIR / "ko00001.json")] if (DB_DIR / "ko00001.json").is_file() else []
     output:
-        tsv=run_output("kolach_annotations.tsv")
+        tsv=stage_output(run_output("kolach_annotations.tsv"))
     run:
         annotate_pathways(
             annotation_table=input.tsv,

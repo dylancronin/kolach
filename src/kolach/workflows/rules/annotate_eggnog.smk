@@ -19,7 +19,7 @@ rule annotate_eggnog:
         fasta=PROTEIN_FASTA,
         db=get_eggnog_db_input
     output:
-        tsv=run_output("eggnog_annotations.tsv")
+        tsv=tool_output(run_output("eggnog_annotations.tsv"))
     threads:
         int(config.get("threads", 1))
     params:

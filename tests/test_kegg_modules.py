@@ -16,6 +16,7 @@ from kolach.metabolism.modules import (
     load_kegg_modules, parse_kegg_module,
 )
 from kolach.metabolism.specialise import specialise
+from kolach.run.layout import output_path
 
 
 PATHWAY = "Pathway modules; Test"
@@ -236,7 +237,9 @@ class TestKeggCoverage(unittest.TestCase):
         self.assertEqual(metadata["kegg_modules"], {"path": str(cache), "sha256": hashlib.sha256(cache.read_bytes()).hexdigest(),
                                                     "include_signature": False, "write_matrices": True})
         # The source metadata locates the cache for a standalone rerun.
-        (self.root / paths["metadata"].name).write_text(json.dumps(metadata))
+        source_meta = output_path(self.root, paths["metadata"].name)
+        source_meta.parent.mkdir(parents=True, exist_ok=True)
+        source_meta.write_text(json.dumps(metadata))
         rerun = specialise(annotations, out, markers=markers)
         self.assertEqual(rerun["kegg_modules"], paths["kegg_modules"])
         self.assertFalse(paths["kegg_module_matrix"].exists())
@@ -248,7 +251,7 @@ class TestKeggCoverage(unittest.TestCase):
         with self.assertRaisesRegex(FileNotFoundError, "recorded by the annotation run"):
             specialise(annotations, out, markers=markers)
         self.assertTrue(paths["kegg_modules"].exists())
-        (self.root / paths["metadata"].name).unlink()
+        source_meta.unlink()
         self.assertNotIn("kegg_modules", specialise(annotations, out, markers=markers))
         self.assertFalse(paths["kegg_modules"].exists())
         with self.assertRaisesRegex(ValueError, "requires a cache"):
@@ -264,8 +267,12 @@ class TestSpecialiseCommand(unittest.TestCase):
             source = Path(directory) / "run"
             source.mkdir()
             for name in ("kolach_annotations.tsv", "kolach_graftm_markers.tsv"):
-                (source / name).write_text("gene_id\n")
-            (source / "kolach_specialisation_metadata.json").write_text(json.dumps({
+                target = output_path(source, name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("gene_id\n")
+            meta = output_path(source, "kolach_specialisation_metadata.json")
+            meta.parent.mkdir(parents=True, exist_ok=True)
+            meta.write_text(json.dumps({
                 "genome_id": "g", "kegg_modules": {"path": "cache.json", "include_signature": True,
                                                     "write_matrices": True}}))
             with patch("kolach.metabolism.specialise.specialise",

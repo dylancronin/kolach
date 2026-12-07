@@ -74,8 +74,8 @@ class TestWorkflowDryRun(unittest.TestCase):
             "database_dir": str(self.db), "genome_fasta": str(genome),
             "output_dir": str(self.dir / "out"), "databases": ["kofam"],
         })
-        for expected in ("predict_genes", "prodigal/proteins.faa", "prodigal/genes.fna",
-                         "prodigal/genes.gff", "annotate_kofam", "integrate_annotations"):
+        for expected in ("predict_genes", "genes/proteins.faa", "genes/genes.fna",
+                         "genes/genes.gff", "annotate_kofam", "integrate_annotations"):
             self.assertIn(expected, out)
         self.assertLess(out.index("rule predict_genes:"), out.index("rule annotate_kofam:"))
 
@@ -95,13 +95,13 @@ class TestWorkflowDryRun(unittest.TestCase):
         blocks = re.split(r"^(?:local)?rule ", out, flags=re.M)
         kofam = [block for block in blocks if block.startswith("annotate_kofam:")]
         for name, fasta in (("mag_a", first), ("mag_b", second)):
-            tool_table = f"out/genomes/{name}/annotations/kofam_annotations.tsv"
+            tool_table = f"out/tools/kofam/{name}.tsv"
             self.assertTrue(any(f"input: {fasta}" in block and tool_table in block for block in kofam), out)
         combine = next(block for block in blocks if block.startswith("combine_genomes:"))
-        for expected in ("genomes/mag_a/annotations/consensus/kolach_annotations.tsv",
-                         "genomes/mag_b/annotations/consensus/kolach_evidence.tsv",
-                         "out/annotations/consensus/kolach_annotations.tsv",
-                         "out/annotations/consensus/kolach_gene_genome_map.tsv"):
+        for expected in (".per_genome/mag_a/kolach_annotations.tsv",
+                         ".per_genome/mag_b/kolach_evidence.tsv",
+                         "out/annotations/kolach_annotations.tsv",
+                         "out/annotations/kolach_evidence.tsv"):
             self.assertIn(expected, combine)
 
     def test_annotate_several_genomes_predicts_and_specialises_each_genome(self):
@@ -126,13 +126,13 @@ class TestWorkflowDryRun(unittest.TestCase):
         })
         for rule in ("predict_genes", "annotate_dbcan", "annotate_graftm", "specialise_genomes"):
             self.assertEqual(out.count(f"rule {rule}:"), 2, rule)
-        for expected in ("genomes/mag.1/prodigal/proteins.faa", "genomes/mag_2/prodigal/genes.gff",
-                         "genomes/mag.1/metabolism/specialisations/kolach_specialisations.tsv",
-                         "out/metabolism/kegg/kolach_kegg_modules.tsv"):
+        for expected in ("genes/mag.1.faa", "genes/mag_2.gff",
+                         ".per_genome/mag.1/kolach_specialisations.tsv",
+                         "out/metabolism/kolach_kegg_modules.tsv"):
             self.assertIn(expected, out)
         # Each genome is specialised as that genome, with no gene-genome map.
         specialise_inputs = [line for line in out.splitlines() if line.startswith("    input:")
-                             and "kolach_graftm_markers.tsv" in line and "kolach_annotations.tsv" in line]
+                             and "tools/graftm/" in line and "kolach_annotations.tsv" in line]
         self.assertEqual(len(specialise_inputs), 2)
         self.assertFalse(any("kolach_gene_genome_map.tsv" in line for line in specialise_inputs))
 
@@ -147,7 +147,7 @@ class TestWorkflowDryRun(unittest.TestCase):
             "output_dir": str(self.dir / "out"), "databases": ["kofam"],
         })
         self.assertIn("rule decompress_proteins:", out)
-        self.assertIn(f"input: {self.dir}/out/input_proteins.faa", out)
+        self.assertIn(f"input: {self.dir}/out/genes/.input_proteins.faa", out)
         self.assertNotIn("input_proteins.faa", self.all_inputs(out))  # temporary, not a kept output
         plain = self.dir / "mag_y.faa"
         plain.write_text(">g1\nMV\n")
@@ -157,7 +157,7 @@ class TestWorkflowDryRun(unittest.TestCase):
             "input_type": "protein",
         })
         self.assertEqual(out.count("rule decompress_proteins:"), 1)
-        self.assertIn("out2/genomes/mag_z/input_proteins.faa", out)
+        self.assertIn("out2/genes/.mag_z.input.faa", out)
         self.assertIn(f"input: {plain}", out)
 
     @staticmethod
@@ -195,26 +195,25 @@ class TestWorkflowDryRun(unittest.TestCase):
                         [{"name": "bin1", "fasta": str(genome)}, {"name": "bin2", "fasta": str(second)}], "genome"),
         }
         for case, (inputs, genomes, input_type) in cases.items():
-            with self.subTest(case=case):
-                config = {"database_dir": str(self.db), "output_dir": str(self.dir / case), **options, **inputs}
-                out = self.dry_run("annotate.smk", config)
-                # Everything the jobs write, except temporary files (hidden, or the decompressed copy).
-                targets = {path for line in out.splitlines() if line.startswith("    output: ")
-                           for path in line.split("output: ", 1)[1].split(", ")
-                           if not Path(path).name.startswith(".")}
-                recorded = manifest.output_records(config, genomes, input_type == "genome")
-                self.assertEqual({str(self.dir / case / name) for name in recorded}, targets)
-                report_rule = out.split("rule build_report:", 1)[1]
-                report_inputs = next(line for line in report_rule.splitlines() if line.startswith("    input:"))
-                for name in ("ko00001.json", MODULES_CACHE, "viewer.html", "dagre-0.8.5.min.js",
-                             "kolach_metabolic_pathways.tsv", "kolach_specialisations.tsv", "kolach_cazy_substrates.tsv"):
-                    self.assertIn(name, report_inputs)
-                run_dirs = [self.dir / case]
-                if len(genomes) > 1:
-                    run_dirs = [self.dir / case / "genomes" / genome["name"] for genome in genomes]
-                for run_dir in run_dirs:
-                    self.assertIn(str(run_dir / "metabolism/specialisations/kolach_specialisation_metadata.json"), report_inputs)
-                    self.assertIn(str(run_dir / "annotations/graftm/kolach_graftm_markers.tsv"), report_inputs)
+            for keep_tools in (False, True):
+                with self.subTest(case=case, keep_tools=keep_tools):
+                    config = {"database_dir": str(self.db), "output_dir": str(self.dir / case),
+                              **options, "keep_tool_outputs": keep_tools, **inputs}
+                    out = self.dry_run("annotate.smk", config)
+                    targets = self.all_inputs(out)
+                    recorded = manifest.output_records(config, genomes, input_type == "genome")
+                    self.assertEqual({str(self.dir / case / name) for name in recorded}, targets)
+                    report_rule = out.split("rule build_report:", 1)[1]
+                    report_inputs = next(line for line in report_rule.splitlines() if line.startswith("    input:"))
+                    for name in ("ko00001.json", MODULES_CACHE, "viewer.html", "dagre-0.8.5.min.js",
+                                 "kolach_metabolic_pathways.tsv", "kolach_specialisations.tsv", "kolach_cazy_substrates.tsv",
+                                 "metabolism/kolach_specialisation_metadata.json"):
+                        self.assertIn(name, report_inputs)
+                    if len(genomes) > 1:
+                        for genome in genomes:
+                            self.assertIn(str(self.dir / case / f"tools/graftm/{genome['name']}.tsv"), report_inputs)
+                    else:
+                        self.assertIn(str(self.dir / case / "tools/graftm/markers.tsv"), report_inputs)
 
     def test_latest_deepkoala_release_is_a_rule_input(self):
         for release in ("202601", "202608"):
@@ -229,13 +228,13 @@ class TestWorkflowDryRun(unittest.TestCase):
         self.assertIn("deepkoala/202608/manifest.json", deepkoala)
         self.assertNotIn("202601", deepkoala)
 
-    def test_single_genome_uses_organized_paths_without_genome_subdirectory(self):
+    def test_single_genome_uses_step_first_paths_without_per_genome_subdirectory(self):
         out = self.dry_run("annotate.smk", {
             "database_dir": str(self.db), "protein_fasta": str(self.fasta),
             "output_dir": str(self.dir / "out"), "databases": ["kofam"],
         })
-        self.assertIn("out/annotations/kofam_annotations.tsv", out)
-        self.assertNotIn("genomes/", out)
+        self.assertIn("out/tools/kofam/annotations.tsv", out)
+        self.assertNotIn("per_genome/", out)
         self.assertNotIn("combine_genomes", out)
 
     def test_download_kofam_eggnog_and_kegg(self):

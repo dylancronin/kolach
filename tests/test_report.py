@@ -11,6 +11,7 @@ from unittest import mock
 from kolach import cli
 from kolach.kegg import maps as kegg_maps
 from kolach.report import viewer as report
+from kolach.run.layout import output_path
 from kolach.run.manifest import RUN_MANIFEST, file_record
 from kolach.metabolism import cazy as cazy_rules
 from kolach.metabolism.evaluate import evaluate_pathway, load_rules
@@ -97,6 +98,7 @@ EVIDENCE_HEADER = ["gene_id", "ko", "method", "bit_score", "e_value", "domain_bi
 
 
 def write_tsv(path, header, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join("\t".join(map(str, row)) for row in [header, *rows]) + "\n")
 
 
@@ -130,11 +132,11 @@ class FixtureMixin:
         self.tmp.cleanup()
 
     def write_run(self, annotations, evidence=(), modules=None):
-        write_tsv(self.run_dir / "kolach_annotations.tsv", ANNOTATION_HEADER, annotations)
-        write_tsv(self.run_dir / "kolach_evidence.tsv", EVIDENCE_HEADER, evidence)
+        write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"), ANNOTATION_HEADER, annotations)
+        write_tsv(output_path(self.run_dir, "kolach_evidence.tsv"), EVIDENCE_HEADER, evidence)
         if modules is not None:
             header = ["genome", "module_id", "module_name", "module_class", "is_signature", *report.MODULE_FIELDS]
-            write_tsv(self.run_dir / "kolach_kegg_modules.tsv", header, modules)
+            write_tsv(output_path(self.run_dir, "kolach_kegg_modules.tsv"), header, modules)
 
 
 def evidence_row(gene, ko, method, status, bit="-", prob="-"):
@@ -340,11 +342,7 @@ class TestReport(FixtureMixin, unittest.TestCase):
 
         self.write_run([["a__c1_1", "K00844", "-", "hexokinase", "single_tool", "kofam"],
                         ["b__c1_1", "K00844", "-", "hexokinase", "single_tool", "kofam"]])
-        consensus = self.run_dir / "annotations/consensus"
-        consensus.mkdir(parents=True)
-        for name in ("kolach_annotations.tsv", "kolach_evidence.tsv"):
-            (self.run_dir / name).rename(consensus / name)
-        mapping = consensus / "kolach_gene_genome_map.tsv"
+        mapping = output_path(self.run_dir, "kolach_gene_genome_map.tsv")
         write_tsv(mapping, ["gene_id", "genome", "source_gene_id"],
                   [["a__c1_1", "a", "c1_1"], ["b__c1_1", "b", "c1_1"]])
         (self.run_dir / "kolach_run.json").write_text(json.dumps({
@@ -352,9 +350,9 @@ class TestReport(FixtureMixin, unittest.TestCase):
             "outputs": {mapping.relative_to(self.run_dir).as_posix(): {"sha256": sha256(mapping)}},
         }))
         for name in ("a", "b"):
-            prodigal = self.run_dir / "genomes" / name / "prodigal"
-            prodigal.mkdir(parents=True)
-            (prodigal / "genes.gff").write_text(
+            gff = output_path(self.run_dir, "prodigal_genes.gff", genome=name)
+            gff.parent.mkdir(parents=True, exist_ok=True)
+            gff.write_text(
                 '##sequence-region c1 1 100\nc1\tProdigal\tCDS\t1\t20\t.\t+\t0\tID=1_1\n')
         data = self.data(layout=True)
         self.assertEqual(data["genomes"], ["a", "b"])
@@ -385,7 +383,7 @@ class TestReport(FixtureMixin, unittest.TestCase):
         (self.run_dir / "kolach_run.json").write_text(json.dumps({"inputs": [{"genome": "from_manifest"}]}))
         self.assertEqual(self.data()["genomes"], ["from_manifest"])
         # A multi-genome run's map splits the genes.
-        write_tsv(self.run_dir / "kolach_gene_genome_map.tsv", ["gene_id", "genome", "source_gene_id"],
+        write_tsv(output_path(self.run_dir, "kolach_gene_genome_map.tsv"), ["gene_id", "genome", "source_gene_id"],
                   [["a__g1", "a", "g1"], ["b__g1", "b", "g1"]])
         data = self.data()
         self.assertEqual(data["genomes"], ["a", "b"])
@@ -408,7 +406,7 @@ class TestReport(FixtureMixin, unittest.TestCase):
         self.write_run([["g1", "K00844", "-", "-", "unanimous", "kofam"]],
                        modules=[["old", "M00001", "Glycolysis", "Pathway modules", "False", "True", "1", "1", "1",
                                  "2", "K00844", ""]])
-        write_tsv(self.run_dir / "kolach_gene_genome_map.tsv", ["gene_id", "genome"], [["other", "x"]])
+        write_tsv(output_path(self.run_dir, "kolach_gene_genome_map.tsv"), ["gene_id", "genome"], [["other", "x"]])
         data = self.data(genome_id="solo", specialisation=False)
         self.assertEqual(data["genomes"], ["solo"])
         self.assertEqual((data["module_calls"], data["meta"]["has_modules"]), ({"solo": {}}, False))
@@ -423,7 +421,7 @@ class TestReport(FixtureMixin, unittest.TestCase):
         manifest = {"inputs": [{"genome": "pooled"}], "settings": {"add_report": True},
                     "gene_genome_map": file_record(mapping)}
         (self.run_dir / RUN_MANIFEST).write_text(json.dumps(manifest))
-        write_tsv(self.run_dir / "kolach_gene_genome_map.tsv", ["gene_id", "genome"],
+        write_tsv(output_path(self.run_dir, "kolach_gene_genome_map.tsv"), ["gene_id", "genome"],
                   [["g1", "old"], ["g2", "old"]])
         data = self.data()
         calls = data["pathways"]["calls"]
@@ -447,7 +445,7 @@ class TestReport(FixtureMixin, unittest.TestCase):
         definition = "<!-- <script></script> text"
         self.write_run([["g1", "K00844", "-", definition, "unanimous", "kofam"]])
         output = report.build_report(self.run_dir, self.db, genome_id="__proto__")
-        self.assertEqual(output, self.run_dir / report.REPORT_FILE)
+        self.assertEqual(output, self.run_dir / "visualizations" / report.REPORT_FILE)
         html = output.read_text()
         self.assertNotIn(report.DATA_PLACEHOLDER, html)
         # Only the layout library, data block, and viewer script close a script element.
@@ -472,9 +470,9 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
                                           "K003700", "refined", ""]])
 
     def test_standalone_report_uses_current_specialisation_only(self):
-        annotations = self.run_dir / "kolach_annotations.tsv"
+        annotations = output_path(self.run_dir, "kolach_annotations.tsv")
         self.write_run([["g1", "K00362", "-", "-", "single_tool", "kofam"]])
-        specialise(annotations, self.run_dir, genome_id="bin")
+        specialise(annotations, self.run_dir, genome_id="bin", organized=True)
         self.write_run([["g1", "K01601", "-", "-", "single_tool", "kofam"]])
         manifest = self.run_dir / RUN_MANIFEST
         manifest.write_text(json.dumps({"inputs": [{"genome": "bin"}], "settings": {"add_specialisations": False}}))
@@ -484,7 +482,7 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
         self.assertEqual(data["calls"]["bin"]["Calvin_Benson-all"]["f"], ["K01601"])
         self.assertEqual(data["calls"]["bin"]["nitrogen_redox-nitrate_reduction"]["f"], [])
         # A standalone specialisation performed after annotate is valid when it used these annotations.
-        specialise(annotations, self.run_dir, genome_id="bin")
+        specialise(annotations, self.run_dir, genome_id="bin", organized=True)
         data = self.data()["pathways"]
         self.assertEqual(data["source"], "run")
         self.assertEqual(data["calls"]["bin"]["Calvin_Benson-all"]["f"], ["K01601"])
@@ -494,7 +492,8 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
                         ["g2", "K01601", "-", "-", "single_tool", "kofam"]])
         original, override = self.dir / "original.tsv", self.dir / "override.tsv"
         write_tsv(original, ["gene_id", "genome"], [["g1", "a"], ["g2", "b"]])
-        specialise(self.run_dir / "kolach_annotations.tsv", self.run_dir, gene_genome_map=original)
+        specialise(output_path(self.run_dir, "kolach_annotations.tsv"), self.run_dir,
+                   gene_genome_map=original, organized=True)
         override.write_bytes(original.read_bytes())
         self.assertEqual(self.data(gene_genome_map=override)["pathways"]["source"], "run")
         write_tsv(override, ["gene_id", "genome"], [["g1", "b"], ["g2", "a"]])
@@ -508,9 +507,10 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
                         ["g2", "K00362", "-", "-", "unanimous", "kofam"],
                         ["g3", "K00363", "-", "-", "unanimous", "kofam"],
                         ["g4", "K01601", "K00927", "-", "unanimous", "kofam"]])
-        self.write_markers(self.run_dir / "kolach_graftm_markers.tsv", "g1")
-        specialise(self.run_dir / "kolach_annotations.tsv", self.run_dir, genome_id="bin",
-                   markers=self.run_dir / "kolach_graftm_markers.tsv")
+        markers = output_path(self.run_dir, "kolach_graftm_markers.tsv")
+        self.write_markers(markers, "g1")
+        specialise(output_path(self.run_dir, "kolach_annotations.tsv"), self.run_dir, genome_id="bin",
+                   markers=markers, organized=True)
         sp = self.data()["pathways"]
         self.assertEqual((sp["source"], list(sp["calls"])), ("run", ["bin"]))
         rules = {rule.pathway_id: rule for rule in load_rules()}
@@ -531,7 +531,7 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
         self.assertEqual(sp["markers"]["K003700"], "narG")
         self.assertEqual(set(sp["labels"]["bin"]), set(report.LABEL_FIELDS))
         # A call that the rules no longer reproduce is flagged, and the table's values are kept.
-        table = self.run_dir / report.PATHWAYS_TABLE
+        table = output_path(self.run_dir, report.PATHWAYS_TABLE)
         lines = table.read_text().splitlines()
         row = next(i for i, line in enumerate(lines) if "\tnitrogen_redox-nitrate_reduction\t" in line)
         cells = lines[row].split("\t")
@@ -554,16 +554,15 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
     def test_multi_genome_markers_and_rule_kos(self):
         self.write_run([["a__g1", "K00370", "-", "-", "unanimous", "kofam"],
                         ["b__g1", "K01601", "-", "-", "unanimous", "kofam"]])
-        write_tsv(self.run_dir / "kolach_gene_genome_map.tsv", ["gene_id", "genome", "source_gene_id"],
+        write_tsv(output_path(self.run_dir, "kolach_gene_genome_map.tsv"), ["gene_id", "genome", "source_gene_id"],
                   [["a__g1", "a", "g1"], ["b__g1", "b", "g1"]])
         rule = next(rule for rule in load_rules() if rule.pathway_id == "nitrogen_redox-nitrate_reduction")
         result = {"genome": "a", "assessment": "not_detected", **evaluate_pathway(rule, {"K003700"})}
-        write_tsv(self.run_dir / report.PATHWAYS_TABLE, DETAIL_COLUMNS,
+        write_tsv(output_path(self.run_dir, report.PATHWAYS_TABLE), DETAIL_COLUMNS,
                   [[str(result.get(name, "")) for name in DETAIL_COLUMNS],
                    ["c", "nitrogen_redox-nitrate_reduction", "True", "1", "1", "True", "1+2", "", "", "", "", ""],
                    ["a", "retired_pathway-all", "True", "1", "1", "True", "1", "", "", "", "", ""]])
-        (self.run_dir / "genomes" / "a").mkdir(parents=True)
-        self.write_markers(self.run_dir / "genomes" / "a" / "kolach_graftm_markers.tsv", "g1")
+        self.write_markers(output_path(self.run_dir, "kolach_graftm_markers.tsv", genome="a"), "g1")
         data = self.data()
         sp = data["pathways"]
         # Rows of genomes outside the report and of pathways the rules lack are left out.
@@ -578,7 +577,7 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
 
     def test_bad_table_values_and_unmatched_genomes(self):
         self.write_run([["g1", "K00362", "-", "-", "unanimous", "kofam"]])
-        write_tsv(self.run_dir / report.PATHWAYS_TABLE, DETAIL_COLUMNS,
+        write_tsv(output_path(self.run_dir, report.PATHWAYS_TABLE), DETAIL_COLUMNS,
                   [["solo", "nitrogen_redox-nitrate_reduction", "False", "NA", "-", "True", "1+2", "K00362",
                     "K00363;<img src=x onerror=alert(1)>", "", "", "not_detected"]])
         call = self.data(genome_id="solo")["pathways"]["calls"]["solo"]["nitrogen_redox-nitrate_reduction"]
@@ -600,7 +599,7 @@ class TestCazy(FixtureMixin, unittest.TestCase):
         self.assertIsNone(self.data()["cazy"])
         header = [*ANNOTATION_HEADER, *report.CAZY_FIELDS]
         blank = ["-"] * len(report.CAZY_FIELDS)
-        write_tsv(self.run_dir / "kolach_annotations.tsv", header, [
+        write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"), header, [
             ["g1", "K20542", "-", "endoglucanase", "unanimous", "kofam",
              "GH8", "GH8_e0", "cellulose", "GH8;EC:3.2.1.4", "3.2.1.4:5", "GH8", "dbCANsub;diamond;hmm", "3"],
             ["g2", "-", "-", "-", "unannotated", "-", "CBM50;GH23", "-", "-", "GH23;EC:4.2.2.n1|bad", "-", "-", "hmm", "1"],
@@ -621,7 +620,7 @@ class TestCazy(FixtureMixin, unittest.TestCase):
         self.assertEqual({row["substrate"]: row["called"] for row in details},
                          {name: call[0] for name, call in cazy["calls"]["bin"].items()})
         # A run's substrate table that disagrees is counted.
-        write_tsv(self.run_dir / report.CAZY_TABLE, cazy_rules.DETAIL_COLUMNS,
+        write_tsv(output_path(self.run_dir, report.CAZY_TABLE), cazy_rules.DETAIL_COLUMNS,
                   [["bin", "CAZy-Cellulose", "Cellulose", "True", "False", "", "", ""]])
         self.assertEqual(self.data(genome_id="bin")["cazy"]["stale"], 1)
         self.assertEqual(self.data(genome_id="bin", specialisation=False)["cazy"]["stale"], 0)
@@ -629,7 +628,7 @@ class TestCazy(FixtureMixin, unittest.TestCase):
 
 class TestReportCli(FixtureMixin, unittest.TestCase):
     def test_report_subcommand(self):
-        write_tsv(self.run_dir / "kolach_annotations.tsv", ANNOTATION_HEADER,
+        write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"), ANNOTATION_HEADER,
                   [["g1", "K00844", "-", "-", "unanimous", "kofam"]])
         out = self.dir / "viewer.html"
         with contextlib.redirect_stdout(io.StringIO()) as stdout:

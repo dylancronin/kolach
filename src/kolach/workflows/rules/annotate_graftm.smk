@@ -8,12 +8,12 @@ rule annotate_graftm:
         packages=f"{GRAFTM_DIR}/.download_complete",
         placements=str(PLACEMENTS_FILE)
     output:
-        markers=run_output("kolach_graftm_markers.tsv"),
-        log=run_output("kolach_graftm_markers.tsv.log")
+        markers=tool_output(run_output("kolach_graftm_markers.tsv")),
+        log=tool_output(run_output("kolach_graftm_markers.tsv.log"))
     params:
         package_dir=GRAFTM_DIR
     threads:
         int(config.get("threads", 1))
     run:
         annotate_graftm(input.fasta, input.annotations, params.package_dir, output.markers,
-                        threads=threads, workdir=f"{Path(output.markers).parent}/.graftm_work")
+                        threads=threads, workdir=f"{Path(output.markers).parent}/.{Path(output.markers).name}.work")

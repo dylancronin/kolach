@@ -12,8 +12,8 @@ rule integrate_annotations:
         dbcan=[run_output("dbcan_overview.tsv")] if "dbcan" in SELECTED_DBS else [],
         dbcan_evidence=[run_output(".dbcan_evidence.tsv")] if "dbcan" in SELECTED_DBS else []
     output:
-        tsv=temp(run_output(".kolach_annotations_raw.tsv")) if ADD_PATHWAYS else run_output("kolach_annotations.tsv"),
-        evidence=run_output("kolach_evidence.tsv")
+        tsv=temp(run_output(".kolach_annotations_raw.tsv")) if ADD_PATHWAYS else stage_output(run_output("kolach_annotations.tsv")),
+        evidence=stage_output(run_output("kolach_evidence.tsv"))
     params:
         database_dir=config.get("database_dir"),
         eggnog_min_bitscore=float(config.get("eggnog_min_bitscore", 60.0)),

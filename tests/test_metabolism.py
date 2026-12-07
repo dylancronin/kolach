@@ -28,6 +28,7 @@ from kolach.metabolism.specialise import (
     add_markers, classify_specialisation, ko_predict_methanogen,
     parse_bool, read_annotations, read_product, specialise,
 )
+from kolach.run.layout import output_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -548,7 +549,9 @@ class TestInputsAndOutputs(unittest.TestCase):
         from kolach.cli import main
         directory = self.tmp / "results"
         directory.mkdir()
-        (directory / "kolach_annotations.tsv").write_text(
+        ann_path = output_path(directory, "kolach_annotations.tsv")
+        ann_path.parent.mkdir(parents=True, exist_ok=True)
+        ann_path.write_text(
             "gene_id\taccepted_ko\talternative_kos\tdbcan_family_ec\ng1\tK10944\t-\tGH13;EC:3.2.1.1\n")
         rerun = self.tmp / "rerun"
         argv = ["kolach", "specialise", "--annotation-dir", str(directory), "--output-dir", str(rerun)]
@@ -556,13 +559,17 @@ class TestInputsAndOutputs(unittest.TestCase):
                 self.assertRaises(SystemExit) as error:
             main()  # No GraftM table yet: a runtime error, exit 1.
         self.assertEqual(error.exception.code, 1)
-        (directory / "kolach_graftm_markers.tsv").write_text(
+        markers_path = output_path(directory, "kolach_graftm_markers.tsv")
+        markers_path.parent.mkdir(parents=True, exist_ok=True)
+        markers_path.write_text(
             "gene_id\tpackage\tgate_ko\tgate_source\tplacement\tmarker\tfeature\tstatus\tunresolved_reason\ng1\tamoA_pmoA\tK10944\taccepted\tRoot; pmoA_Mixed\tpmoA\tK109440\trefined\t\n")
         with patch.object(sys, "argv", argv), patch("sys.stderr", new_callable=io.StringIO), \
                 self.assertRaises(SystemExit) as error:
             main()  # No recorded genome and none given.
         self.assertEqual(error.exception.code, 1)
-        (directory / "kolach_specialisation_metadata.json").write_text(json.dumps({"genome_id": "MAG"}))
+        meta_path = output_path(directory, "kolach_specialisation_metadata.json")
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps({"genome_id": "MAG"}))
         with patch.object(sys, "argv", argv), patch("sys.stdout", new_callable=io.StringIO):
             main()  # Reuses the recorded genome.
         _, product = read_product(rerun / "kolach_product_refined.tsv")
@@ -667,11 +674,9 @@ else:
             fasta = work / "001.faa"
             fasta.write_text(">001\nMAAA\n")
             out = work / "results"
-            (out / "annotations").mkdir(parents=True)
-            metabolism = out / "metabolism"
-            summaries = metabolism / "specialisations"
+            (out / "tools/kofam").mkdir(parents=True)
             # Captured KOfam call: the shared pmoA/amoA KO, later refined by GraftM.
-            (out / "annotations/kofam_annotations.tsv").write_text(
+            (out / "tools/kofam/annotations.tsv").write_text(
                 "gene_id\tko\tassignment\tbit_score\te_value\tthreshold\tscore_type\n"
                 "001\tK10944\tthreshold\t150\t1e-20\t100\tfull\n")
             env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
@@ -680,36 +685,37 @@ else:
                    "GRAFTM_PLACEMENTS": json.dumps({"amoA_pmoA": {"MAAA": "Root; pmoA_Mixed"}})}
             command = [sys.executable, "-m", "kolach.cli", "annotate", "--databases", "kofam",
                        "--protein-fasta", str(fasta), "--database-dir", str(database),
-                       "--output-dir", str(out), "--add-specialisations"]
+                       "--output-dir", str(out), "--add-specialisations", "--keep-tool-outputs"]
 
             def run(extra=()):
                 result = subprocess.run([*command, *extra], env=env, cwd=work, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
             run()
-            with open(out / "annotations/graftm/kolach_graftm_markers.tsv") as handle:
+            metabolism = out / "metabolism"
+            with open(out / "tools/graftm/markers.tsv") as handle:
                 markers = list(csv.DictReader(handle, delimiter="\t"))
             self.assertEqual([(m["gene_id"], m["marker"], m["status"]) for m in markers], [("001", "pmoA", "refined")])
-            names, product = read_product(summaries / "kolach_product_refined.tsv")
+            names, product = read_product(metabolism / "kolach_product_refined.tsv")
             self.assertEqual(list(product), ["001"])  # Genome named after the FASTA.
             self.assertTrue(product["001"]["CAZy-Starch_glycogen"])
             # The fixture's GH5;EC:3.2.1.4 domain is not in any DRAM2 substrate rule.
             self.assertFalse(product["001"]["CAZy-Cellulose"])
             pathways = (metabolism / "kolach_metabolic_pathways.tsv").read_text()
             self.assertIn("K109440", pathways)
-            metadata = json.loads((summaries / "kolach_specialisation_metadata.json").read_text())
+            metadata = json.loads((metabolism / "kolach_specialisation_metadata.json").read_text())
             self.assertEqual(metadata["genome_id"], "001")
             self.assertEqual(metadata["graftm_bundle"], {"bundle_version": "test"})
             self.assertTrue((metabolism / "kolach_cazy_substrates.tsv").is_file())
-            modules = metabolism / "kegg/kolach_kegg_modules.tsv"
-            matrix = metabolism / "kegg/kolach_kegg_module_matrix.tsv"
+            modules = metabolism / "kolach_kegg_modules.tsv"
+            matrix = metabolism / "kolach_kegg_module_matrix.tsv"
             with modules.open(newline="") as handle:
                 rows = list(csv.DictReader(handle, delimiter="\t"))
             self.assertEqual([(row["module_id"], row["called"]) for row in rows], [("M00001", "True")])
             self.assertFalse(matrix.exists())
-            stamp = (summaries / "kolach_specialisations.tsv").stat().st_mtime_ns
+            stamp = (metabolism / "kolach_specialisations.tsv").stat().st_mtime_ns
             run()
-            self.assertEqual((summaries / "kolach_specialisations.tsv").stat().st_mtime_ns, stamp)
+            self.assertEqual((metabolism / "kolach_specialisations.tsv").stat().st_mtime_ns, stamp)
             run(["-U", "-W"])
             self.assertEqual(matrix.read_text(), "genome\tM00001\tM00002\n001\tTrue\tTrue\n")
 
@@ -719,8 +725,8 @@ else:
                 env=env, cwd=work, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for path in (modules, matrix, summaries / "kolach_product_refined.tsv",
-                         summaries / "kolach_specialisations.tsv", summaries / "kolach_specialisation_assessment.tsv",
+            for path in (modules, matrix, metabolism / "kolach_product_refined.tsv",
+                         metabolism / "kolach_specialisations.tsv", metabolism / "kolach_specialisation_assessment.tsv",
                          metabolism / "kolach_metabolic_pathways.tsv", metabolism / "kolach_cazy_substrates.tsv"):
                 self.assertEqual(path.read_bytes(), (rerun / path.name).read_bytes(), path.name)
 
@@ -729,7 +735,7 @@ else:
             run(["-U", "-W"])
             self.assertEqual(matrix.read_text(), "genome\tM00001\tM00002\n001\tFalse\tFalse\n")
             run(["--genome-id", "002"])  # Changed grouping regenerates the reports.
-            self.assertEqual(list(read_product(summaries / "kolach_product_refined.tsv")[1]), ["002"])
+            self.assertEqual(list(read_product(metabolism / "kolach_product_refined.tsv")[1]), ["002"])
             self.assertFalse(matrix.exists())
             self.assertNotIn("M00002", modules.read_text())
 
