@@ -371,7 +371,17 @@ class TestDbcan(unittest.TestCase):
         directory.mkdir()
         for name in [*dbcan.ASSETS, "manifest.json", ".download_complete"]:
             (directory / name).write_text("previous")
-        with patch("kolach.utils.download.urlopen", side_effect=[BytesIO(b"new asset"), URLError("interrupted")]), \
+        calls = 0
+
+        def fake_urlopen(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return BytesIO(b"new asset")
+            raise URLError("interrupted")
+
+        with patch("kolach.utils.download.urlopen", side_effect=fake_urlopen), \
+                patch("kolach.utils.download.time.sleep"), \
                 patch.object(dbcan, "validate_database") as validate:
             with self.assertRaises(URLError):
                 dbcan.download_dbcan(directory)

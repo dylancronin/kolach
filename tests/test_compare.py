@@ -406,6 +406,74 @@ class TestCompareCommand(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least two features"):
             compare_groups(table, groups, self.tmp / "out", verbose=False)
 
+    def test_compare_annotation_dir_autodiscovery_and_override(self):
+        run_dir = self.tmp / "run"
+        (run_dir / "annotations").mkdir(parents=True)
+        (run_dir / "metabolism").mkdir(parents=True)
+        (run_dir / "annotations" / "kolach_annotations.tsv").write_text(
+            self.table.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        all_genomes = [f"G{i}" for i in range(20)]
+        write_tsv(
+            run_dir / "metabolism" / "kolach_metabolic_pathways.tsv",
+            ["genome", "pathway", "called"],
+            [[g, p, "True" if (p == "p1" and int(g[1:]) < 10) or p == "p2" else "False"]
+             for g in all_genomes for p in ("p1", "p2")],
+        )
+        write_tsv(
+            run_dir / "metabolism" / "kolach_kegg_modules.tsv",
+            ["genome", "module_id", "module_name", "called"],
+            [[g, m, f"mod {m}", "True" if (m == "M00001" and int(g[1:]) < 10) or m == "M00002" else "False"]
+             for g in all_genomes for m in ("M00001", "M00002")],
+        )
+
+        # CLI requires either --annotation-table or --annotation-dir.
+        code, err = self.run_cli("compare", "-g", str(self.groups), "-o", str(self.tmp / "out_missing"))
+        self.assertEqual(code, 2)
+        self.assertIn("--annotation-dir", err)
+
+        # Auto-discover annotations, metabolic pathways, and KEGG modules from --annotation-dir.
+        out = self.tmp / "out_dir"
+        code, err = self.run_cli(
+            "compare", "-d", str(run_dir), "-g", str(self.groups), "-o", str(out),
+            "-f", "ko", "specialisation", "module",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((out / "kolach_compare_ko_enrichment.tsv").is_file())
+        self.assertTrue((out / "kolach_compare_specialisation_enrichment.tsv").is_file())
+        self.assertTrue((out / "kolach_compare_module_enrichment.tsv").is_file())
+
+        # Explicit override table wins over --annotation-dir auto-discovery.
+        override_pathways = write_tsv(
+            self.tmp / "override_pathways.tsv",
+            ["genome", "pathway", "called"],
+            [[g, p, "True" if (p == "custom_p1" and int(g[1:]) < 10) or p == "custom_p2" else "False"]
+             for g in all_genomes for p in ("custom_p1", "custom_p2")],
+        )
+        out_override = self.tmp / "out_override"
+        code, err = self.run_cli(
+            "compare", "-d", str(run_dir), "-m", str(override_pathways), "-g", str(self.groups),
+            "-o", str(out_override), "-f", "specialisation",
+        )
+        self.assertEqual(code, 0, err)
+        rows = read_tsv(out_override / "kolach_compare_specialisation_enrichment.tsv")
+        self.assertEqual({row["feature"] for row in rows}, {"custom_p1", "custom_p2"})
+
+        # Missing annotations in --annotation-dir fails cleanly.
+        empty_run = self.tmp / "empty_run"
+        empty_run.mkdir()
+        code, err = self.run_cli("compare", "-d", str(empty_run), "-g", str(self.groups), "-o", str(self.tmp / "out_e"))
+        self.assertEqual(code, 1)
+        self.assertIn("kolach_annotations.tsv", err)
+
+        # Nonexistent --annotation-dir fails even when --annotation-table is also passed.
+        code, err = self.run_cli(
+            "compare", "-d", str(self.tmp / "nonexistent_dir"), "-a", str(self.table),
+            "-g", str(self.groups), "-o", str(self.tmp / "out_bad_dir"),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("--annotation-dir not found", err)
+
 
 if __name__ == "__main__":
     unittest.main()

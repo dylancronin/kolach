@@ -21,6 +21,11 @@ if ADD_SPECIALISATIONS:
                                                          CAZY_TABLE, SPECIALISATION_METADATA, MARKERS_TABLE)]
 if not MULTI_GENOME and config.get("gene_genome_map"):
     REPORT_TABLES.append(str(Path(config["gene_genome_map"]).expanduser().resolve()))
+_REPORT_METADATA = config.get("metadata")
+_REPORT_METADATA = (str(Path(_REPORT_METADATA).expanduser().resolve())
+                    if _REPORT_METADATA not in (None, "", "None") else None)
+if _REPORT_METADATA:
+    REPORT_TABLES.append(_REPORT_METADATA)
 
 rule build_report:
     input:
@@ -36,7 +41,9 @@ rule build_report:
         # One FASTA: the genome --genome-id or the FASTA name gives it (as for specialisation).
         genome_id=None if MULTI_GENOME else str(config.get("genome_id")
                                                 or genome_name(config.get("genome_fasta") or config["protein_fasta"])),
-        specialisation=ADD_SPECIALISATIONS
+        specialisation=ADD_SPECIALISATIONS,
+        metadata=_REPORT_METADATA
     run:
         build_report(OUTDIR, params.database_dir, output[0], gene_genome_map=params.gene_genome_map,
-                     genome_id=params.genome_id, specialisation=params.specialisation)
+                     genome_id=params.genome_id, specialisation=params.specialisation,
+                     metadata=params.metadata)

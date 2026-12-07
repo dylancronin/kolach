@@ -265,12 +265,13 @@ def same_metric(column: str, old: str, new: str) -> bool:
 
 
 class PipelineParity(unittest.TestCase):
-    def assert_same_table(self, new_path, old_path, returned):
+    def assert_same_table(self, new_path, old_path, returned, extra_columns=()):
         old, new = read_rows(old_path), read_rows(new_path)
-        self.assertEqual(new[0], old[0])
+        self.assertEqual(new[0], old[0] + list(extra_columns))
         self.assertEqual(len(new), len(old))
+        width = len(old[0])
         for old_row, new_row in zip(old[1:], new[1:]):
-            for column, old_cell, new_cell in zip(old[0], old_row, new_row, strict=True):
+            for column, old_cell, new_cell in zip(old[0], old_row, new_row[:width], strict=True):
                 self.assertTrue(same_metric(column, old_cell, new_cell), (column, old_cell, new_cell))
         # The returned table is the written text.
         self.assertEqual([returned.columns, *map(list, returned.rows())], new)
@@ -282,7 +283,7 @@ class PipelineParity(unittest.TestCase):
             with patch.object(previous, "adjudicate_gene", preserved_previous_decision):
                 previous.integrate_annotations(**kwargs, output_tsv=old_path)
             actual = current.integrate_annotations(**kwargs, output_tsv=new_path)
-            self.assert_same_table(new_path, old_path, actual.summary)
+            self.assert_same_table(new_path, old_path, actual.summary, extra_columns=current.EGGNOG_EXTRA_COLUMNS)
             self.assert_same_table(new_path.parent / "kolach_evidence.tsv", old_path.parent / "kolach_evidence.tsv",
                                    actual.evidence)
         return actual

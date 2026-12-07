@@ -457,6 +457,41 @@ class TestCharacterization(unittest.TestCase):
         self.assertEqual(row["alternative_kos"], "K00002")
         self.assertEqual(k2["cross_method_status"], "heuristic_rescued")
 
+    def test_eggnog_extra_annotations_retained_and_defaulted(self):
+        fasta = self._write_tsv("prots.faa", ">g1\nM\n>g2\nM\n>g3\nM\n")
+        en = self._write_tsv(
+            "en.tsv",
+            "#query\tKEGG_ko\tscore\tevalue\tPFAMs\tCOG_category\tEC\tPreferred_name\n"
+            "g1\tK00001\t200.0\t1e-30\tADH_N,ADH_zinc_N\tC\t1.1.1.1\tadhP\n"
+            "g1\tK00002\t100.0\t1e-10\tOTHER_PFAM\tS\t2.2.2.2\tother\n"
+            "g2\t-\t120.0\t1e-15\tDUF433\tCOG2442\t-\t-\n",
+        )
+        res = integrate_annotations(protein_fasta=fasta, eggnog_tsv=en)
+        rows = {row["gene_id"]: row for row in res.summary.iter_rows(named=True)}
+
+        # g1 gets the best-scoring eggNOG row's supplementary fields.
+        self.assertEqual(rows["g1"]["eggnog_pfams"], "ADH_N,ADH_zinc_N")
+        self.assertEqual(rows["g1"]["eggnog_cog_category"], "C")
+        self.assertEqual(rows["g1"]["eggnog_ec"], "1.1.1.1")
+        self.assertEqual(rows["g1"]["eggnog_preferred_name"], "adhP")
+
+        # g2 has no KO in eggNOG, yet still retains its PFAM and COG annotations.
+        self.assertEqual(rows["g2"]["accepted_ko"], "-")
+        self.assertEqual(rows["g2"]["eggnog_pfams"], "DUF433")
+        self.assertEqual(rows["g2"]["eggnog_cog_category"], "COG2442")
+        self.assertEqual(rows["g2"]["eggnog_ec"], "-")
+        self.assertEqual(rows["g2"]["eggnog_preferred_name"], "-")
+
+        # g3 has no eggNOG hit at all -> all default to '-'.
+        for col in ("eggnog_pfams", "eggnog_cog_category", "eggnog_ec", "eggnog_preferred_name"):
+            self.assertEqual(rows["g3"][col], "-")
+
+        # Without eggNOG input, all four columns exist and default to '-'.
+        no_en = integrate_annotations(protein_fasta=fasta)
+        for col in ("eggnog_pfams", "eggnog_cog_category", "eggnog_ec", "eggnog_preferred_name"):
+            self.assertIn(col, no_en.summary.columns)
+            self.assertEqual(no_en.summary[col].to_list(), ["-", "-", "-"])
+
 
 if __name__ == "__main__":
     unittest.main()
