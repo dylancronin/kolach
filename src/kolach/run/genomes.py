@@ -1,13 +1,15 @@
 """Input genomes for `kolach annotate`: naming, expansion and combined tables.
 
 One FASTA is annotated as given. With several FASTAs (or a directory of them),
-each genome is annotated on its own in `genomes/<name>/`, by the same rules and
-settings as a run on that FASTA alone, so its results do not depend on the
-other genomes. Only the finished tables are then combined: gene IDs become
-`<genome>__<gene>` in the combined copies, and a gene-genome map ties every
-combined gene back to its genome for `kolach compare`.
+each genome is annotated on its own, by the same rules and settings as a run on
+that FASTA alone, so its results do not depend on the other genomes. Finished
+tables are then combined into the run's `annotations/` and `metabolism/`
+directories: combined gene tables carry `<genome>__<gene>` IDs alongside
+embedded `genome` and `source_gene_id` columns.
 """
 import csv
+import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -145,10 +147,12 @@ def _quoted(value: str) -> str:
 
 
 def combine_gene_table(sources, output) -> list[dict]:
-    """Concatenate per-genome tables whose first column is gene_id, prefixing each gene ID.
+    """Concatenate per-genome tables whose first column is gene_id.
 
-    `sources` is [(genome, path)]. Records are copied byte for byte except the
-    gene ID, in genome then row order. Returns the gene-genome map rows.
+    `sources` is [(genome, path)]. Gene IDs are prefixed with `<genome>__` and
+    `genome` and `source_gene_id` columns are inserted immediately after
+    `gene_id`; all remaining columns are copied byte for byte in genome then
+    row order. Returns the gene-genome map rows.
     """
     header, rows, seen = None, [], {}
     with open(output, "w", encoding="utf-8", newline="") as out:
@@ -160,7 +164,8 @@ def combine_gene_table(sources, output) -> list[dict]:
                 header = lines[0]
                 if not header.startswith("gene_id\t") and header.rstrip("\r\n") != "gene_id":
                     raise ValueError(f"{path} does not start with a gene_id column")
-                out.write(header)
+                _, header_rest = _first_field(header)
+                out.write("gene_id\tgenome\tsource_gene_id" + header_rest)
             elif lines[0] != header:
                 raise ValueError(f"{path} has different columns from the first genome's table")
             for line in lines[1:]:
@@ -175,7 +180,7 @@ def combine_gene_table(sources, output) -> list[dict]:
                                      f"{combined!r}; rename a genome")
                 seen[combined] = genome
                 rows.append({"gene_id": combined, "genome": genome, "source_gene_id": gene})
-                out.write(_quoted(combined) + rest)
+                out.write(f"{_quoted(combined)}\t{_quoted(genome)}\t{_quoted(gene)}{rest}")
     return rows
 
 
@@ -195,22 +200,39 @@ def combine_genome_table(paths, output) -> None:
             out.writelines(line if line.endswith("\n") else line + "\n" for line in lines[1:])
 
 
+def combine_specialisation_metadata(sources, combined_annotations, output) -> None:
+    """Write combined specialisation metadata pointing at the combined annotation table."""
+    combined_annotations = Path(combined_annotations).resolve()
+    base = json.loads(Path(sources[0]).read_text(encoding="utf-8"))
+    base["genome_id"] = None
+    base["genome_column"] = "genome"
+    inputs = dict(base.get("inputs") or {})
+    inputs["annotations"] = {
+        "path": str(combined_annotations),
+        "sha256": hashlib.sha256(combined_annotations.read_bytes()).hexdigest(),
+    }
+    base["inputs"] = inputs
+    Path(output).write_text(json.dumps(base, indent=2) + "\n", encoding="utf-8")
+
+
 def combine_genomes(genome_names, run_dirs, output_dir, tables, *, organized=False) -> None:
-    """Write the combined tables and the gene-genome map from finished per-genome runs.
+    """Write the combined tables from finished per-genome runs.
 
-    `tables` are file names present in every run directory. The gene-genome
-    map comes from the annotation tables, which list every input gene.
+    `tables` are file names present in every run directory. Combined gene tables
+    embed `genome` and `source_gene_id` columns directly.
     """
-    from kolach.utils.tables import write_records
-
     for name in tables:
-        sources = [output_path(run_dir, name, organized=organized) for run_dir in run_dirs]
+        sources = [
+            Path(run_dir) / name if (Path(run_dir) / name).is_file()
+            else output_path(run_dir, name, organized=organized)
+            for run_dir in run_dirs
+        ]
         destination = output_path(output_dir, name, organized=organized)
         destination.parent.mkdir(parents=True, exist_ok=True)
         if name in GENE_TABLES:
-            rows = combine_gene_table(list(zip(genome_names, sources)), destination)
-            if name == ANNOTATIONS:
-                gene_map = output_path(output_dir, GENE_MAP_FILE, organized=organized)
-                write_records(rows, gene_map, GENE_MAP_COLUMNS)
+            combine_gene_table(list(zip(genome_names, sources)), destination)
+        elif name == "kolach_specialisation_metadata.json":
+            combine_specialisation_metadata(sources, output_path(output_dir, ANNOTATIONS, organized=organized),
+                                            destination)
         else:
             combine_genome_table(sources, destination)

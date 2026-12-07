@@ -15,8 +15,8 @@ import gzip
 from pathlib import Path
 import re
 
-from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, GENOMES_DIR, genome_name
-from kolach.run.layout import read_path
+from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, genome_name
+from kolach.run.layout import GENES_DIR, read_path
 
 PRODIGAL_GFF = "prodigal_genes.gff"
 PRODIGAL_ID = re.compile(r"\d+_(\d+)")
@@ -114,11 +114,13 @@ def default_gffs(input_dir: Path, source_names=None) -> list[tuple[Path, str]]:
     """The run's own Prodigal GFFs: (path, gene ID prefix)."""
     root = read_path(input_dir, PRODIGAL_GFF)
     found = [(root, "")] if root.is_file() and (source_names is None or len(source_names) == 1) else []
-    for genome_dir in sorted((input_dir / GENOMES_DIR).glob("*")):
-        if source_names is None or (len(source_names) > 1 and genome_dir.name in source_names):
-            path = read_path(genome_dir, PRODIGAL_GFF)
-            if path.is_file():
-                found.append((path, genome_dir.name + GENE_ID_SEPARATOR))
+    if source_names is None or len(source_names) > 1:
+        for gff in sorted((input_dir / GENES_DIR).glob("*.gff")):
+            if gff == root:
+                continue
+            name = gff.stem
+            if source_names is None or name in source_names:
+                found.append((gff, name + GENE_ID_SEPARATOR))
     return found
 
 

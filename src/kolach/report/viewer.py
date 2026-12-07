@@ -27,9 +27,9 @@ from pathlib import Path
 import re
 
 from kolach import package_version
-from kolach.run.genomes import GENE_ID_SEPARATOR, GENE_MAP_FILE, GENOMES_DIR
+from kolach.run.genomes import GENE_ID_SEPARATOR, GENE_MAP_FILE
 from kolach.kegg.maps import MAPS_CACHE, hierarchy_kos, load_kegg_maps
-from kolach.run.layout import ANNOTATIONS, output_path, read_path
+from kolach.run.layout import ANNOTATIONS, PER_GENOME_DIR, output_path, read_path
 from kolach.run.manifest import RUN_MANIFEST, sha256
 from kolach.metabolism.evaluate import (
     DATA_DIR as RULES_DIR, evaluate_pathway, expression_tokens, load_rules, route_passes_thresholds, route_score,
@@ -134,12 +134,19 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
         rows = _rows(local_map, ["gene_id", "genome", "source_gene_id"])
         if rows and "source_gene_id" in rows[0] and set(gene_ids) <= {row["gene_id"] for row in rows}:
             names = {row["genome"] for row in rows}
-    nested = sorted(path for path in (input_dir / GENOMES_DIR).glob("*") if path.name in names and path.is_dir())
+    if not names:
+        annotations_path = read_path(input_dir, ANNOTATIONS)
+        if annotations_path.is_file():
+            rows = _rows(annotations_path, ["gene_id", "genome"])
+            if rows and "genome" in rows[0]:
+                names = {row["genome"] for row in rows if row.get("genome")}
+    nested = sorted(path for path in (input_dir / PER_GENOME_DIR).glob("*")
+                    if path.name in names and path.is_dir())
     manifest_path = input_dir / RUN_MANIFEST
     root = _json_object(root_metadata)
     # A fresh standalone specialise can add current tables after annotate has completed.
     after_annotate = bool(manifest and root and root_metadata.stat().st_mtime_ns > manifest_path.stat().st_mtime_ns)
-    dirs = nested if nested and (len(inputs) > 1 or not inputs) and not after_annotate else [input_dir]
+    dirs = nested if nested and (len(inputs) > 1 or not inputs) and not after_annotate and not root else [input_dir]
     if (manifest.get("settings") or {}).get("add_specialisations") is False and specialisation is None:
         if not after_annotate or not ((root.get("inputs") or {}).get("annotations") or {}).get("sha256"):
             return False, {}, []
@@ -160,22 +167,26 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
             return False, {}, []
         if not metadata:
             metadata = record
-        prefix = "" if directory == input_dir else directory.name + GENE_ID_SEPARATOR
-        markers.append((read_path(directory, MARKERS_TABLE), prefix))
+        if directory == input_dir and len(names) > 1:
+            for name in sorted(names):
+                markers.append((read_path(input_dir, MARKERS_TABLE, genome=name), name + GENE_ID_SEPARATOR))
+        else:
+            prefix = "" if directory == input_dir else directory.name + GENE_ID_SEPARATOR
+            markers.append((read_path(directory, MARKERS_TABLE), prefix))
     return True, metadata, markers
 
 
 def _specialisation_groups_match(input_dir, genome_of, metadata, marker_sources):
     """Check the grouping that produced the tables against the grouping being displayed."""
     recorded = (metadata.get("inputs") or {}).get("genome_map") or {}
+    if metadata.get("genome_column"):
+        column = metadata["genome_column"]
+        return genome_of == {row["gene_id"]: row.get(column)
+                             for row in _rows(read_path(input_dir, ANNOTATIONS), ["gene_id", column])}
     if any(prefix for _, prefix in marker_sources):
         path = read_path(input_dir, GENE_MAP_FILE)
     elif recorded.get("path"):
         path = Path(recorded["path"])
-    elif metadata.get("genome_column"):
-        column = metadata["genome_column"]
-        return genome_of == {row["gene_id"]: row.get(column)
-                             for row in _rows(read_path(input_dir, ANNOTATIONS), ["gene_id", column])}
     elif metadata.get("genome_id"):
         return set(genome_of.values()) == {str(metadata["genome_id"])}
     else:
@@ -202,17 +213,26 @@ def gene_genomes(input_dir: Path, gene_ids, modules_rows, metadata, gene_genome_
             digest = recorded_map.get("sha256")
         elif settings.get("genome_id"):
             genome_id = settings["genome_id"]
-        elif len(inputs) > 1:
-            map_path = read_path(input_dir, GENE_MAP_FILE)
-            record = (manifest.get("outputs") or {}).get(map_path.relative_to(input_dir).as_posix()) or {}
-            digest = record.get("sha256")
         else:
-            recorded = ((metadata.get("inputs") or {}).get("genome_map") or {}).get("path")
-            local_map = read_path(input_dir, GENE_MAP_FILE)
-            if local_map.is_file() and not (recorded_name and "gene_genome_map" in manifest):
-                map_path = local_map
-            elif recorded:
-                map_path = Path(recorded)
+            annotations_path = read_path(input_dir, ANNOTATIONS)
+            if annotations_path.is_file():
+                embedded = _rows(annotations_path, ["gene_id", "genome"])
+                if embedded and "genome" in embedded[0]:
+                    mapping = {row["gene_id"]: row["genome"] for row in embedded}
+                    unmapped = [gene for gene in gene_ids if not mapping.get(gene)]
+                    if not unmapped:
+                        return {gene: mapping[gene] for gene in gene_ids}
+            if len(inputs) > 1:
+                map_path = read_path(input_dir, GENE_MAP_FILE)
+                record = (manifest.get("outputs") or {}).get(map_path.relative_to(input_dir).as_posix()) or {}
+                digest = record.get("sha256")
+            else:
+                recorded = ((metadata.get("inputs") or {}).get("genome_map") or {}).get("path")
+                local_map = read_path(input_dir, GENE_MAP_FILE)
+                if local_map.is_file() and not (recorded_name and "gene_genome_map" in manifest):
+                    map_path = local_map
+                elif recorded:
+                    map_path = Path(recorded)
     if map_path is not None:
         if not map_path.is_file():
             raise FileNotFoundError(f"gene-genome map {map_path} not found")
@@ -780,7 +800,7 @@ def build_report(input_dir, database_dir=None, output=None, *, genomes=None, map
     data = collect_report_data(input_dir, maps_cache, hierarchy_json=hierarchy, modules_cache=modules_cache,
                                genomes=genomes, gene_genome_map=gene_genome_map, genome_id=genome_id,
                                specialisation=specialisation)
-    return render_report(data, Path(output) if output else input_dir / REPORT_FILE)
+    return render_report(data, Path(output) if output else output_path(input_dir, REPORT_FILE))
 
 
 def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None, gene_genome_map=None,
@@ -810,4 +830,4 @@ def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None
     data["modules"], data["module_calls"] = {}, {name: {} for name in data["genomes"]}
     for gene in data["genes"]:
         gene["e"] = []
-    return render_report(data, Path(output) if output else input_dir / GENOME_PLOT_FILE)
+    return render_report(data, Path(output) if output else output_path(input_dir, GENOME_PLOT_FILE))

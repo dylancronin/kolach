@@ -333,15 +333,12 @@ class TestMultiGenomeAnnotate(unittest.TestCase):
         (db / "kofam" / "profiles.hmm").write_text("HMMER3/f\n")
         (db / "kofam" / "manifest.json").write_text('{"downloads": {"ko_list.gz": {"sha256": "abc"}}}')
         out = self.dir / "out"
-        annotation = "annotations/consensus/kolach_annotations.tsv"
-        for name in ("mag_a", "mag_b"):
-            per_genome = out / "genomes" / name / annotation
-            per_genome.parent.mkdir(parents=True)
-            per_genome.write_text("gene_id\taccepted_ko\ng1\tK00001\n")
+        annotation = "annotations/kolach_annotations.tsv"
         (out / annotation).parent.mkdir(parents=True)
-        (out / annotation).write_text("gene_id\taccepted_ko\nmag_a__g1\tK00001\n")
+        (out / annotation).write_text("gene_id\tgenome\tsource_gene_id\taccepted_ko\nmag_a__g1\tmag_a\tg1\tK00001\n")
         (out / "eggnog_annotations.tsv").write_text("left over from an earlier run\n")
-        code, err, run = self.run_main("-p", str(self.bins), "-D", str(db), "-d", "kofam", "-o", str(out))
+        code, err, run = self.run_main("-p", str(self.bins), "-D", str(db), "-d", "kofam", "-o", str(out),
+                                       "--keep-tool-outputs")
         self.assertEqual(code, 0, err)
         manifest = json.loads((out / "kolach_run.json").read_text())
         self.assertEqual(manifest["kolach_version"], cli.package_version())
@@ -356,11 +353,9 @@ class TestMultiGenomeAnnotate(unittest.TestCase):
         self.assertIn("sha256", kofam["ko_list"])
         self.assertNotIn("sha256", kofam["profiles"])  # large files: size and mtime only
         outputs = manifest["outputs"]
-        relative = f"genomes/mag_a/{annotation}"
-        self.assertEqual(outputs[relative]["sha256"], hashlib.sha256((out / relative).read_bytes()).hexdigest())
-        self.assertIn(annotation, outputs)
-        self.assertIsNone(outputs["genomes/mag_b/annotations/kofam_annotations.tsv"])
-        self.assertNotIn("annotations/eggnog_annotations.tsv", outputs)
+        self.assertEqual(outputs[annotation]["sha256"], hashlib.sha256((out / annotation).read_bytes()).hexdigest())
+        self.assertIsNone(outputs["tools/kofam/mag_b.tsv"])
+        self.assertNotIn("tools/eggnog/mag_a.tsv", outputs)
         self.assertEqual(manifest["settings"]["databases"], ["kofam"])
         self.assertNotIn("genomes", manifest["settings"])
         self.assertIn("pyhmmer", manifest["tools"]["packages"])

@@ -13,7 +13,8 @@ rule decompress_proteins:
         fasta=SOURCE_PROTEINS
     output:
         # Removed once every step that reads the proteins has finished.
-        fasta=temp(f"{RUN_DIR}/{DECOMPRESSED_PROTEINS}")
+        fasta=temp(run_output(DECOMPRESSED_PROTEINS))
     run:
+        Path(output.fasta).parent.mkdir(parents=True, exist_ok=True)
         with gzip.open(input.fasta, "rb") as source, open(output.fasta, "wb") as target:
             shutil.copyfileobj(source, target)

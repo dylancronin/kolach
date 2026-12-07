@@ -9,6 +9,7 @@ import unittest
 from kolach import cli
 from kolach.report import genome_layout as report_genome
 from kolach.report import viewer as report
+from kolach.run.layout import output_path
 from kolach.run.manifest import RUN_MANIFEST, file_record
 from tests.test_report import read_payload
 
@@ -36,6 +37,7 @@ ACGT
 
 
 def write_tsv(path, header, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join("\t".join(map(str, row)) for row in [header, *rows]) + "\n")
 
 
@@ -60,7 +62,9 @@ class TestGenomeLayout(unittest.TestCase):
         self.assertEqual(len(genes), 2)
 
     def test_layout_from_run_gff_and_fasta(self):
-        (self.dir / report_genome.PRODIGAL_GFF).write_text(PRODIGAL_GFF)
+        gff = output_path(self.dir, report_genome.PRODIGAL_GFF)
+        gff.parent.mkdir(parents=True, exist_ok=True)
+        gff.write_text(PRODIGAL_GFF)
         genome_of = {"ctgA_1": "mag", "ctgA_2": "mag", "ctgB_1": "mag", "missing_1": "mag"}
         layout = report_genome.genome_layout(self.dir, genome_of, ["mag"], {"ctgA_2"})["mag"]
         # Longest contig first; lengths from the GFF headers; only wanted genes get positions.
@@ -78,9 +82,9 @@ class TestGenomeLayout(unittest.TestCase):
         self.assertAlmostEqual(layout["gc_mean"], (12000 + 200) / 17400, places=4)
 
     def test_multi_genome_prefixes(self):
-        genomes = self.dir / "genomes"
-        (genomes / "bin1").mkdir(parents=True)
-        (genomes / "bin1" / report_genome.PRODIGAL_GFF).write_text(PRODIGAL_GFF)
+        gff = output_path(self.dir, report_genome.PRODIGAL_GFF, genome="bin1")
+        gff.parent.mkdir(parents=True, exist_ok=True)
+        gff.write_text(PRODIGAL_GFF)
         genome_of = {"bin1__ctgA_1": "bin1", "bin1__ctgB_1": "bin1", "bin2__x": "bin2"}
         layout = report_genome.genome_layout(self.dir, genome_of, ["bin1", "bin2"], set(genome_of))
         # bin2 has no positions and is left out.
@@ -96,10 +100,10 @@ class TestGenomeLayout(unittest.TestCase):
         self.assertEqual(layout["bin2"]["genes"], {"bin2__geneC2": [0, 700, 1600, -1]})
 
     def test_separate_fastas_with_shared_contig_names(self):
-        genomes = self.dir / "genomes"
         for name, end in (("A", 900), ("B", 9000)):
-            (genomes / name).mkdir(parents=True)
-            (genomes / name / report_genome.PRODIGAL_GFF).write_text(
+            gff = output_path(self.dir, report_genome.PRODIGAL_GFF, genome=name)
+            gff.parent.mkdir(parents=True, exist_ok=True)
+            gff.write_text(
                 f"k141_1\tProdigal\tCDS\t100\t{end}\t.\t+\t0\tID=1_1;\n")
         genome_of = {"A__k141_1_1": "A", "B__k141_1_1": "B"}
         a, b = self.dir / "A.fna", self.dir / "B.fna"
@@ -168,7 +172,9 @@ class TestGenomeLayout(unittest.TestCase):
 
     def test_prodigal_native_ids_follow_the_contig(self):
         # Contig "2" comes first, so its native IDs are 1_<n>: the <contig>_<n> name must win.
-        (self.dir / report_genome.PRODIGAL_GFF).write_text(
+        gff = output_path(self.dir, report_genome.PRODIGAL_GFF)
+        gff.parent.mkdir(parents=True, exist_ok=True)
+        gff.write_text(
             "2\tProdigal\tCDS\t100\t400\t.\t+\t0\tID=1_1;\n1\tProdigal\tCDS\t2000\t2600\t.\t+\t0\tID=2_1;\n")
         genome_of = {"1_1": "g", "2_1": "g"}
         layout = report_genome.genome_layout(self.dir, genome_of, ["g"], set(genome_of))["g"]
@@ -188,7 +194,7 @@ class TestPlotGenomeCli(unittest.TestCase):
         self.run = self.dir / "run"
         self.run.mkdir()
         # K00362/K00363: nitrate reduction (nirBD); K01601: rbcL.
-        write_tsv(self.run / "kolach_annotations.tsv", ANNOTATION_HEADER,
+        write_tsv(output_path(self.run, "kolach_annotations.tsv"), ANNOTATION_HEADER,
                   [["ctgA_1", "K00362", "-", "-", "unanimous", "kofam"],
                    ["ctgA_2", "K00363", "-", "-", "unanimous", "kofam"],
                    ["ctgB_1", "K01601", "-", "-", "unanimous", "kofam"]])
@@ -206,7 +212,7 @@ class TestPlotGenomeCli(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
             cli.main(["plot-genome", "-a", str(self.run), "-i", "mag", "-F", str(gff)])
         self.assertIn("Wrote genome plot", stdout.getvalue())
-        data = read_payload(self.run / report.GENOME_PLOT_FILE)
+        data = read_payload(self.run / "visualizations" / report.GENOME_PLOT_FILE)
         self.assertEqual(data["meta"]["mode"], "plot")
         self.assertEqual((data["maps"], data["modules"]), ([], {}))
         self.assertEqual(set(data["layout"]["mag"]["genes"]), {"ctgA_1", "ctgA_2", "ctgB_1"})
@@ -222,7 +228,9 @@ class TestPlotGenomeCli(unittest.TestCase):
         # The pooled output directory can share its name with one mapped genome.
         run = self.dir / "a"
         self.run.rename(run)
-        (run / report_genome.PRODIGAL_GFF).write_text(PRODIGAL_GFF)
+        gff = output_path(run, report_genome.PRODIGAL_GFF)
+        gff.parent.mkdir(parents=True, exist_ok=True)
+        gff.write_text(PRODIGAL_GFF)
         mapping = self.dir / "genome-map.tsv"
         write_tsv(mapping, ["gene_id", "genome"], [["ctgA_1", "a"], ["ctgA_2", "a"], ["ctgB_1", "b"]])
         (run / RUN_MANIFEST).write_text(json.dumps({
@@ -235,7 +243,8 @@ class TestPlotGenomeCli(unittest.TestCase):
         self.assertEqual(set(data["layout"]["b"]["genes"]), {"ctgB_1"})
 
     def test_protein_run_ignores_stale_default_gff(self):
-        gff = self.run / report_genome.PRODIGAL_GFF
+        gff = output_path(self.run, report_genome.PRODIGAL_GFF)
+        gff.parent.mkdir(parents=True, exist_ok=True)
         gff.write_text(PRODIGAL_GFF)
         (self.run / RUN_MANIFEST).write_text(json.dumps({
             "inputs": [{"genome": "mag"}], "input_type": "protein", "settings": {"add_specialisations": False},

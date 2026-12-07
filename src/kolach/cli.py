@@ -221,8 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="extend",
         default=None,
         help="Input protein FASTA file(s), or directories of them. With several FASTAs, each is one genome "
-        "named after its file and annotated on its own in genomes/<genome>/; combined tables use "
-        "<genome>__<gene> IDs and kolach_gene_genome_map.tsv is written.",
+        "named after its file and annotated independently; combined tables under annotations/ and metabolism/ "
+        "use <genome>__<gene> IDs with embedded genome and source_gene_id columns.",
     )
     annotate_input.add_argument(
         "-g", "--genome-fasta",
@@ -372,9 +372,13 @@ def build_parser() -> argparse.ArgumentParser:
     annotate_parser.add_argument("-W", "--write-matrices", action="store_true",
                                  help="Write the wide KEGG module matrix with --add-specialisations.")
     annotate_parser.add_argument(
+        "-K", "--keep-tool-outputs", action="store_true",
+        help="Keep per-tool intermediate outputs under tools/ (KOfam, eggNOG, DeepKOALA, dbCAN, GraftM). "
+        "By default they are removed once integration and specialisation finish.")
+    annotate_parser.add_argument(
         "-R", "--add-report", action="store_true",
-        help="Write kolach_pathways.html, an interactive viewer of every KEGG map coloured by accepted and "
-        "alternative KOs, with per-gene evidence (and module completeness with --add-specialisations). "
+        help="Write visualizations/kolach_pathways.html, an interactive viewer of every KEGG map coloured by accepted "
+        "and alternative KOs, with per-gene evidence (and module completeness with --add-specialisations). "
         "Needs kegg_maps.json from `kolach download`.")
     annotate_group = annotate_parser.add_mutually_exclusive_group()
     annotate_group.add_argument(
@@ -384,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     annotate_group.add_argument(
         "-G", "--gene-genome-map",
         help="TSV mapping gene_id to genome when the one input FASTA holds several genomes "
-        "(with several input FASTAs, kolach writes kolach_gene_genome_map.tsv itself).")
+        "(with several input FASTAs, kolach embeds genome and source_gene_id columns directly).")
 
     _add_executor_options(annotate_parser, gpu=True)
 
@@ -533,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory containing kegg_maps.json (from `kolach download`; `--refresh-kegg` adds it to an "
              "older directory), ko00001.json and kegg_modules.json.")
     report_parser.add_argument(
-        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/kolach_pathways.html).")
+        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/visualizations/kolach_pathways.html).")
     report_parser.add_argument(
         "-g", "--genomes", nargs="+", help="Only include these genomes (default: all genomes of the run).")
     report_group = report_parser.add_mutually_exclusive_group()
@@ -566,7 +570,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-D", "--database-dir",
         help="kolach database directory; its ko00001.json adds gene symbols to the labels.")
     plot_parser.add_argument(
-        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/kolach_genome_plot.html).")
+        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/visualizations/kolach_genome_plot.html).")
     plot_parser.add_argument(
         "-g", "--genomes", nargs="+", help="Only plot these genomes (default: every genome with gene positions).")
     plot_group = plot_parser.add_mutually_exclusive_group()
@@ -696,6 +700,7 @@ def annotate_config(args) -> dict:
         "add_pathways": args.add_pathways,
         "add_specialisations": args.add_specialisations,
         "add_report": args.add_report,
+        "keep_tool_outputs": args.keep_tool_outputs,
     }
     genomes = annotate_inputs(args)
     if len(genomes) > 1:

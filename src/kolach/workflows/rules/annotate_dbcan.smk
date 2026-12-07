@@ -9,7 +9,7 @@ rule annotate_dbcan:
         fasta=PROTEIN_FASTA,
         assets=[f"{DBCAN_DIR}/{name}" for name in ASSETS]
     output:
-        tsv=run_output("dbcan_overview.tsv"),
+        tsv=tool_output(run_output("dbcan_overview.tsv")),
         evidence=temp(run_output(".dbcan_evidence.tsv")),
         raw=DBCAN_RAW_OUTPUTS
     threads:
