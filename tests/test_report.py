@@ -672,5 +672,147 @@ class TestReportCli(FixtureMixin, unittest.TestCase):
             cli.check_kegg_maps_cache(self.dir)
 
 
+class TestReportUpgrades(FixtureMixin, unittest.TestCase):
+    def test_compare_enrichment_overlay_tables_and_na_handling(self):
+        self.write_run([["g1", "K00844", "-", "hexokinase", "unanimous", "kofam"]])
+        self.assertIsNone(report.collect_report_data(self.run_dir, self.db / kegg_maps.MAPS_CACHE)["compare"])
+
+        cmp_dir = self.dir / "compare_out"
+        cmp_dir.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            report.compare_data(self.dir / "missing_compare")
+        with self.assertRaises(FileNotFoundError):
+            report.compare_data(cmp_dir)
+
+        (cmp_dir / "kolach_compare_metadata.json").write_text(json.dumps({
+            "groups": {"groupA": ["m1", "m2"], "groupB": ["m3", "m4"]},
+        }))
+        write_tsv(cmp_dir / "kolach_compare_ko_enrichment.tsv",
+                  ["feature", "description", "enrichment_score", "unadjusted_p_value", "adjusted_q_value",
+                   "associated_groups", "p_groupA", "N_groupA", "p_groupB", "N_groupB"],
+                  [["K00844", "hexokinase", "4.0", "0.0455", "0.0455", "groupA", "1.0", "2", "0.0", "2"],
+                   ["K01623", "aldolase", "0.0", "1.0", "NA", "-", "0.5", "2", "0.5", "2"]])
+        write_tsv(cmp_dir / "kolach_compare_module_enrichment.tsv",
+                  ["feature", "description", "enrichment_score", "unadjusted_p_value", "adjusted_q_value",
+                   "associated_groups", "p_groupA", "N_groupA", "p_groupB", "N_groupB"],
+                  [["M00001", "Glycolysis", "3.5", "0.06", "0.12", "groupA", "1.0", "2", "0.0", "2"]])
+        write_tsv(cmp_dir / "kolach_compare_pathway_enrichment.tsv",
+                  ["feature", "description", "enrichment_score", "unadjusted_p_value", "adjusted_q_value",
+                   "associated_groups", "p_groupA", "N_groupA", "p_groupB", "N_groupB"],
+                  [["ko00010", "Glycolysis", "4.0", "0.04", "0.04", "groupA", "1.0", "2", "0.0", "2"]])
+
+        out = report.build_report(self.run_dir, self.db, self.dir / "with_cmp.html", compare_dir=cmp_dir)
+        html = out.read_text(encoding="utf-8")
+        self.assertIn('enrichBlock("pathway", m.id)', html)
+        payload = read_payload(out)
+        cmp_data = payload["compare"]
+        self.assertEqual(cmp_data["groups"], ["groupA", "groupB"])
+        self.assertEqual(cmp_data["group_sizes"], {"groupA": 2, "groupB": 2})
+        self.assertEqual(cmp_data["ko"]["K00844"]["g"], "groupA")
+        self.assertAlmostEqual(cmp_data["ko"]["K00844"]["q"], 0.0455)
+        self.assertEqual(cmp_data["ko"]["K00844"]["f"], {"groupA": 1.0, "groupB": 0.0})
+        self.assertIsNone(cmp_data["ko"]["K01623"]["q"])
+        self.assertEqual(cmp_data["ko"]["K01623"]["g"], "")
+        self.assertIn("M00001", cmp_data["module"])
+        self.assertIn("ko00010", cmp_data["pathway"])
+
+        bad_cmp = self.dir / "bad_compare"
+        bad_cmp.mkdir()
+        write_tsv(bad_cmp / "kolach_compare_ko_enrichment.tsv", ["wrong_col", "score"], [["K00844", "1.0"]])
+        with self.assertRaises(ValueError):
+            report.compare_data(bad_cmp)
+
+    def test_diagnostics_yield_pairwise_and_conflicts(self):
+        gene_map = self.dir / "map.tsv"
+        write_tsv(gene_map, ["gene_id", "genome"], [
+            ["g1", "binA"], ["g2", "binA"], ["g3", "binA"],
+            ["g4", "binB"], ["g5", "binB"],
+        ])
+        self.write_run(
+            annotations=[
+                ["g1", "K00844", "-", "hexokinase", "unanimous", "kofam,eggnog,deepkoala"],
+                ["g2", "-", "K00844,K01623", "-", "conflict", "kofam,eggnog"],
+                ["g3", "-", "-", "-", "unannotated", "-"],
+                ["g4", "K99999", "K00036", "off-map priority", "conflict_priority", "kofam,deepkoala"],
+                ["g5", "K00036", "-", "G6PD", "single_tool", "kofam"],
+            ],
+            evidence=[
+                evidence_row("g1", "K00844", "kofam", "threshold_passing", bit="200"),
+                evidence_row("g1", "K00844", "eggnog", "threshold_passing", bit="190"),
+                evidence_row("g1", "K00844", "deepkoala", "threshold_passing", prob="0.98"),
+                evidence_row("g2", "K00844", "kofam", "threshold_passing", bit="150"),
+                evidence_row("g2", "K01623", "eggnog", "threshold_passing", bit="160"),
+                evidence_row("g4", "K99999", "kofam", "threshold_passing", bit="140"),
+                evidence_row("g4", "K00036", "deepkoala", "threshold_passing", prob="0.95"),
+                evidence_row("g5", "K00036", "kofam", "threshold_passing", bit="180"),
+            ],
+        )
+        data = report.collect_report_data(self.run_dir, self.db / kegg_maps.MAPS_CACHE, gene_genome_map=gene_map)
+        diag = data["diagnostics"]
+        # Off-map gene g4 and unannotated g3 are counted in diagnostics.
+        self.assertEqual(diag["overall"]["total"], 5)
+        self.assertEqual(diag["overall"]["annotated"], 3)
+        self.assertEqual(diag["overall"]["levels"]["unanimous"], 1)
+        self.assertEqual(diag["overall"]["levels"]["conflict"], 1)
+        self.assertEqual(diag["overall"]["levels"]["conflict_priority"], 1)
+        self.assertEqual(diag["overall"]["levels"]["unannotated"], 1)
+        self.assertEqual(diag["overall"]["levels"]["single_tool"], 1)
+        self.assertEqual(diag["overall"]["tools"], {"kofam": 4, "eggnog": 2, "deepkoala": 2})
+
+        pw = {(a, b): (both, agree, disagree, only_a, only_b)
+              for a, b, both, agree, disagree, only_a, only_b in diag["overall"]["pairwise"]}
+        # kofam vs eggnog: both on g1 (agree) and g2 (disagree); kofam-only on g4, g5.
+        self.assertEqual(pw[("kofam", "eggnog")], (2, 1, 1, 2, 0))
+        # kofam vs deepkoala: both on g1 (agree) and g4 (disagree); kofam-only on g2, g5.
+        self.assertEqual(pw[("kofam", "deepkoala")], (2, 1, 1, 2, 0))
+        # eggnog vs deepkoala: both on g1 (agree); eggnog-only g2; deepkoala-only g4.
+        self.assertEqual(pw[("eggnog", "deepkoala")], (1, 1, 0, 1, 1))
+
+        self.assertEqual(diag["per_genome"]["binA"]["total"], 3)
+        self.assertEqual(diag["per_genome"]["binA"]["annotated"], 1)
+        self.assertEqual(diag["per_genome"]["binB"]["total"], 2)
+        self.assertEqual(diag["per_genome"]["binB"]["annotated"], 2)
+
+        self.assertEqual(diag["conflicts_total"], 2)
+        by_id = {row["id"]: row for row in diag["conflicts"]}
+        self.assertEqual(set(by_id), {"g2", "g4"})
+        self.assertEqual(by_id["g2"]["t"]["kofam"][0][0], "K00844")
+        self.assertEqual(by_id["g2"]["t"]["eggnog"][0][0], "K01623")
+        self.assertEqual(by_id["g4"]["a"], "K99999")
+        self.assertEqual(by_id["g4"]["t"]["deepkoala"][0][0], "K00036")
+
+    def test_metadata_join_and_xss_inert_rendering(self):
+        gene_map = self.dir / "map.tsv"
+        write_tsv(gene_map, ["gene_id", "genome"], [["g1", "binA"], ["g2", "binB"]])
+        self.write_run([
+            ["g1", "K00844", "-", "hexokinase", "unanimous", "kofam"],
+            ["g2", "K00036", "-", "G6PD", "unanimous", "kofam"],
+        ])
+        meta_path = self.dir / "meta.tsv"
+        write_tsv(meta_path, ["genome", "completeness", "taxonomy"], [
+            ["binA", "98.5", "d__Bacteria;</script><img onerror=alert(1)>"],
+        ])
+        out = self.dir / "report.html"
+        with self.assertWarns(UserWarning):
+            report.build_report(self.run_dir, self.db, out, gene_genome_map=gene_map, metadata=meta_path)
+        html = out.read_text(encoding="utf-8")
+        # Inert JSON escaping: raw </script> never appears inside the embedded JSON script block.
+        script_body = html.split('<script id="kolach-data" type="application/json">', 1)[1].split("</script>", 1)[0]
+        self.assertNotIn("</script>", script_body)
+        self.assertNotIn("<img", script_body)
+        payload = json.loads(script_body)
+        self.assertEqual(payload["metadata"]["columns"], ["completeness", "taxonomy"])
+        self.assertEqual(payload["metadata"]["genomes"]["binA"]["completeness"], "98.5")
+        self.assertEqual(payload["metadata"]["genomes"]["binB"]["completeness"], "-")
+        # Self-contained: no external CDN script or stylesheet links.
+        self.assertNotIn("<script src=", html)
+        self.assertNotIn("<link rel=\"stylesheet\" href=\"http", html)
+        # Key UI controls exist in rendered HTML, including matrix default fallback and candidate column.
+        for marker in ('id="matrixTab"', 'id="diagTab"', 'id="colorMode"', 'id="genomeMeta"',
+                       'function audit()', 'DATA.meta.has_modules ? "modules" : "pathways"',
+                       'title="single_tool_with_candidate + dual_candidate"'):
+            self.assertIn(marker, html)
+
+
 if __name__ == "__main__":
     unittest.main()

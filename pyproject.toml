@@ -15,6 +15,8 @@ dependencies = [
     "polars>=1.30,<2",
     # KOfam search (HMMER 3.4 bindings); same pin as dbcan 5.2.9.
     "pyhmmer==0.11.0",
+    # Prokaryotic gene prediction (Prodigal Python bindings).
+    "pyrodigal>=3.0.0",
     "scipy>=1.10",
     "tqdm>=4.60.0",
 ]

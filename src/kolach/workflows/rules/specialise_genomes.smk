@@ -22,6 +22,9 @@ GENOME_ID = config.get("genome_id")
 # The CLI passes a JSON config file, so string IDs such as '001' stay strings.
 if GENOME_ID is not None:
     GENOME_ID = str(GENOME_ID)
+_RAW_METADATA = config.get("metadata")
+METADATA_PATH = (str(Path(_RAW_METADATA).expanduser().resolve())
+                 if _RAW_METADATA not in (None, "", "None") else None)
 
 # Light step: runs in the controller job under --executor slurm.
 localrules: specialise_genomes
@@ -31,6 +34,7 @@ rule specialise_genomes:
         annotations=run_output("kolach_annotations.tsv"),
         markers=run_output("kolach_graftm_markers.tsv"),
         genome_map=[GENE_GENOME_MAP] if GENE_GENOME_MAP else [],
+        metadata=[METADATA_PATH] if METADATA_PATH else [],
         graftm_manifest=f"{GRAFTM_DIR}/manifest.json",
         kegg_modules=str(DB_DIR / MODULES_CACHE),
         rules=SPECIALISATION_RULES
@@ -41,6 +45,7 @@ rule specialise_genomes:
         # Several genomes: each genome's run is specialised on its own, as that genome.
         genome_id=(lambda wildcards: wildcards.genome) if MULTI_GENOME else GENOME_ID,
         genome_map=GENE_GENOME_MAP,
+        metadata_path=METADATA_PATH,
         database_dir=str(DB_DIR),
         include_signature=INCLUDE_SIGNATURE,
         write_matrices=WRITE_MATRICES
@@ -56,4 +61,5 @@ rule specialise_genomes:
             database_dir=params.database_dir,
             include_signature=params.include_signature,
             write_matrices=params.write_matrices,
+            metadata_path=params.metadata_path,
         )

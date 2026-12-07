@@ -24,10 +24,9 @@ rule predict_genes:
             threads=threads,
             chunksize=config.get("prodigal_chunksize", None),
         )
-        # Rejects duplicate IDs now (prodigal names bare '>' records
-        # Prodigal_Seq_<n> per chunk, which can collide) rather than at
-        # integration after every tool has run. Gene IDs only exist now, so the
-        # CLI could not check the gene-genome map up front either.
+        # Validate predicted gene IDs immediately rather than at integration
+        # after every annotation tool has run, and check the gene-genome map
+        # now that predicted gene IDs exist.
         gene_ids = read_fasta_ids(output.proteins)
         gene_genome_map = config.get("gene_genome_map", None)
         if gene_genome_map not in (None, "", "None"):

@@ -766,5 +766,60 @@ else:
             self.assertNotIn("M00002", modules.read_text())
 
 
+class TestSpecialiseMetadata(unittest.TestCase):
+    def test_specialise_joins_genome_metadata_and_records_provenance(self):
+        import warnings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            ann = work / "kolach_annotations.tsv"
+            ann.write_text(
+                "gene_id\tgenome\taccepted_ko\n"
+                "g1__1\tg1\tK00399\n"
+                "g2__1\tg2\tK00001\n",
+                encoding="utf-8",
+            )
+            meta_tsv = work / "metadata.tsv"
+            meta_tsv.write_text(
+                "genome\tcompleteness\tcontamination\ttaxonomy\n"
+                "g1\t97.2\t1.1\td__Archaea\n"
+                "g_extra\t88.0\t0.5\td__Bacteria\n",
+                encoding="utf-8",
+            )
+            out = work / "out"
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                paths = specialise(ann, out, genome_column="genome", metadata_path=meta_tsv)
+
+            # Warnings for missing g2 and extra g_extra
+            self.assertEqual(len(caught), 2)
+            rows = read_rows(paths["specialisations"])
+            self.assertEqual(
+                list(rows[0].keys()),
+                ["genome", "specialisation", "nitrogen_specialisation", "sulfur_specialisation",
+                 "completeness", "contamination", "taxonomy"],
+            )
+            by_genome = {row["genome"]: row for row in rows}
+            self.assertEqual(by_genome["g1"]["completeness"], "97.2")
+            self.assertEqual(by_genome["g1"]["taxonomy"], "d__Archaea")
+            self.assertEqual(by_genome["g2"]["completeness"], "-")
+            self.assertEqual(by_genome["g2"]["taxonomy"], "-")
+
+            prov = json.loads(paths["metadata"].read_text(encoding="utf-8"))
+            self.assertEqual(prov["genome_metadata"]["columns"], ["completeness", "contamination", "taxonomy"])
+            self.assertEqual(prov["genome_metadata"]["id_column"], "genome")
+            self.assertIn("genome_metadata", prov["inputs"])
+
+    def test_specialise_rejects_metadata_column_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            ann = work / "kolach_annotations.tsv"
+            ann.write_text("gene_id\taccepted_ko\ng1\tK00001\n", encoding="utf-8")
+            meta_tsv = work / "bad_meta.tsv"
+            meta_tsv.write_text("genome\tspecialisation\nmag1\tbad\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "collide with reserved column"):
+                specialise(ann, work / "out", genome_id="mag1", metadata_path=meta_tsv)
+
+
 if __name__ == "__main__":
     unittest.main()

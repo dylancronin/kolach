@@ -1,7 +1,6 @@
 """Unit tests for the method wrappers (KOfam, eggNOG, DeepKOALA) without external tools."""
 import argparse
 import csv
-import gzip
 import io
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ from unittest import mock
 from urllib.error import URLError
 
 from kolach.utils import download
-from kolach.methods import deepkoala, eggnog, kofam, prodigal
+from kolach.methods import deepkoala, eggnog, kofam
 
 
 def _profiles():
@@ -286,7 +285,8 @@ class TestDeepkoalaDownloads(unittest.TestCase):
                 def read(self, size=-1):
                     raise URLError("connection reset")
 
-            with mock.patch.object(download, "urlopen", return_value=Broken()):
+            with mock.patch.object(download, "urlopen", side_effect=lambda *args, **kwargs: Broken()), \
+                    mock.patch.object(download.time, "sleep"):
                 with self.assertRaises(URLError):
                     download.download_atomic("https://example.invalid/x", dest)
             self.assertEqual(dest.read_bytes(), b"previous")
@@ -320,126 +320,6 @@ class TestDeepkoalaDownloads(unittest.TestCase):
         with mock.patch("importlib.util.find_spec", return_value=None):
             with self.assertRaisesRegex(ImportError, "deepkoala"):
                 deepkoala.check_dependencies()
-
-
-class TestProdigal(unittest.TestCase):
-    def test_check_dependencies_requires_pprodigal_and_prodigal(self):
-        with mock.patch("shutil.which", side_effect=lambda name: None if name == "pprodigal" else "/bin/prodigal"):
-            with self.assertRaisesRegex(FileNotFoundError, "pprodigal"):
-                prodigal.check_dependencies()
-        with mock.patch("shutil.which", side_effect=lambda name: None if name == "prodigal" else "/bin/pprodigal"):
-            with self.assertRaisesRegex(FileNotFoundError, "prodigal"):
-                prodigal.check_dependencies()
-
-    @staticmethod
-    def fake_pprodigal(proteins=">contig1_1 # 1 # 18 # 1\nMKPGF*\n", sequences=1, seen=None):
-        """Stand-in for pprodigal that writes its -a/-o/-d outputs."""
-        def run(cmd, check):
-            if seen is not None:
-                seen["cmd"] = cmd
-                seen["input"] = Path(cmd[cmd.index("-i") + 1]).read_text(encoding="utf-8")
-            Path(cmd[cmd.index("-a") + 1]).write_text(proteins)
-            Path(cmd[cmd.index("-o") + 1]).write_text(
-                "##gff-version  3\n" + "# Sequence Data: seqnum=1;seqlen=18\n" * sequences)
-            if "-d" in cmd:
-                Path(cmd[cmd.index("-d") + 1]).write_text(">contig1_1\nATGAAACCCGGGTTTTAA\n")
-        return run
-
-    def test_predict_genes_builds_meta_command_and_handles_gzip(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            genome = root / "genome.fna"
-            genome.write_text(">contig1\nATGAAACCCGGGTTTTAA\n")
-            proteins = root / "out" / "prodigal_proteins.faa"
-            fna = root / "out" / "prodigal_genes.fna"
-            gff = root / "out" / "prodigal_genes.gff"
-            seen = {}
-
-            with mock.patch("shutil.which", return_value="/usr/bin/fake"), \
-                    mock.patch("subprocess.run", self.fake_pprodigal(seen=seen)):
-                result = prodigal.predict_genes(genome, proteins, gff_output=gff, fna_output=fna, threads=4)
-            self.assertEqual(result, proteins.resolve())
-            cmd = seen["cmd"]
-            self.assertEqual(cmd[0], "pprodigal")
-            self.assertEqual(cmd[cmd.index("-i") + 1], str(genome.resolve()))
-            # pprodigal writes to a temp dir; outputs are copied only after the checks pass.
-            self.assertNotEqual(cmd[cmd.index("-d") + 1], str(fna.resolve()))
-            self.assertEqual(fna.read_text(), ">contig1_1\nATGAAACCCGGGTTTTAA\n")
-            self.assertEqual(cmd[cmd.index("-p") + 1], "meta")
-            self.assertEqual(cmd[cmd.index("-T") + 1], "4")
-            self.assertEqual(cmd[cmd.index("-C") + 1], "1")
-            self.assertEqual(cmd[cmd.index("-f") + 1], "gff")
-            # pprodigal has no -q option; argparse would reject it.
-            self.assertNotIn("-q", cmd)
-            # The terminal stop is dropped; DeepKOALA would read '*' as <unk>.
-            self.assertEqual(proteins.read_text(), ">contig1_1 # 1 # 18 # 1\nMKPGF\n")
-            self.assertIn("# Sequence Data:", gff.read_text())
-
-            # Gzipped input is decompressed to a temporary plain FASTA before pprodigal runs.
-            gz_genome = root / "genome.fna.gz"
-            with gzip.open(gz_genome, "wt", encoding="utf-8") as handle:
-                handle.write(">contig1\nATGAAACCCGGGTTTTAA\n")
-            seen = {}
-            proteins_gz = root / "out_gz" / "prodigal_proteins.faa"
-            with mock.patch("shutil.which", return_value="/usr/bin/fake"), \
-                    mock.patch("subprocess.run", self.fake_pprodigal(seen=seen)):
-                prodigal.predict_genes(gz_genome, proteins_gz, threads=2)
-            self.assertEqual(seen["input"], ">contig1\nATGAAACCCGGGTTTTAA\n")
-
-    def test_predict_genes_strips_wrapped_stop_lines(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            genome = root / "genome.fna"
-            genome.write_text(">contig1\nATG\n")
-            proteins = root / "prodigal_proteins.faa"
-            raw = ">c_1\n" + "M" * 60 + "\n*\n>c_2\nMK*\n"
-            with mock.patch("shutil.which", return_value="/usr/bin/fake"), \
-                    mock.patch("subprocess.run", self.fake_pprodigal(proteins=raw)):
-                prodigal.predict_genes(genome, proteins)
-            self.assertEqual(proteins.read_text(), ">c_1\n" + "M" * 60 + "\n>c_2\nMK\n")
-
-    def test_predict_genes_rejects_incomplete_run(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            genome = root / "genome.fna"
-            genome.write_text(">contig1\nATG\n>contig2\nATG\n>contig3\nATG\n")
-            proteins = root / "prodigal_proteins.faa"
-            with mock.patch("shutil.which", return_value="/usr/bin/fake"), \
-                    mock.patch("subprocess.run", self.fake_pprodigal(sequences=2)):
-                with self.assertRaisesRegex(ValueError, "processed 2 of 3 sequences"):
-                    prodigal.predict_genes(genome, proteins, threads=3)
-            self.assertFalse(proteins.exists())
-
-    def test_predict_genes_rejects_empty_genome(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            genome = Path(tmp) / "genome.fna"
-            genome.write_text("")
-            with mock.patch("shutil.which", return_value="/usr/bin/fake"), \
-                    mock.patch("subprocess.run") as run:
-                with self.assertRaisesRegex(ValueError, "contains no sequences"):
-                    prodigal.predict_genes(genome, Path(tmp) / "p.faa")
-            run.assert_not_called()
-
-    def test_resolve_chunksize(self):
-        self.assertEqual(prodigal.resolve_chunksize(40, 8), 5)
-        self.assertEqual(prodigal.resolve_chunksize(41, 8), 6)
-        self.assertEqual(prodigal.resolve_chunksize(1, 8), 1)
-        self.assertEqual(prodigal.resolve_chunksize(50000, 8), 2000)
-        self.assertEqual(prodigal.resolve_chunksize(40, 8, chunksize=25), 25)
-        with self.assertRaises(ValueError):
-            prodigal.resolve_chunksize(40, 8, chunksize=0)
-
-    def test_predict_genes_rejects_empty_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            genome = root / "genome.fna"
-            genome.write_text(">contig1\nNNNN\n")
-            proteins = root / "prodigal_proteins.faa"
-
-            with mock.patch("shutil.which", return_value="/usr/bin/fake"), \
-                    mock.patch("subprocess.run", self.fake_pprodigal(proteins="")):
-                with self.assertRaisesRegex(ValueError, "predicted no proteins"):
-                    prodigal.predict_genes(genome, proteins)
 
 
 if __name__ == "__main__":

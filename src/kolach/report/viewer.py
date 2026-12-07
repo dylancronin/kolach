@@ -23,6 +23,7 @@ refinements), otherwise scored here from the accepted KOs alone.
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import re
 
@@ -31,6 +32,7 @@ from kolach.run.genomes import GENE_ID_SEPARATOR
 from kolach.kegg.maps import MAPS_CACHE, hierarchy_kos, load_kegg_maps
 from kolach.run.layout import ANNOTATIONS, PER_GENOME_DIR, output_path, read_path
 from kolach.run.manifest import RUN_MANIFEST, sha256
+from kolach.run.metadata import metadata_for_report
 from kolach.metabolism.evaluate import (
     DATA_DIR as RULES_DIR, evaluate_pathway, expression_tokens, load_rules, route_passes_thresholds, route_score,
 )
@@ -83,6 +85,15 @@ CAZY_TABLE = "kolach_cazy_substrates.tsv"
 CAZY_FIELDS = ["dbcan_id", "dbcan_sub_id", "dbcan_sub_substrate", "dbcan_family_ec", "dbcan_sub_ec",
                "dbcan_cazy_id", "dbcan_methods", "dbcan_tools_count"]
 MARKER_FIELDS = ["package", "gate_ko", "gate_source", "placement", "marker", "feature", "status", "unresolved_reason"]
+CONSENSUS_LEVELS = (
+    "unanimous", "majority", "single_tool", "single_tool_with_candidate",
+    "dual_candidate", "conflict", "conflict_priority", "unannotated",
+)
+DIAGNOSTIC_TOOLS = ("kofam", "eggnog", "deepkoala")
+TOOL_PAIRS = (("kofam", "eggnog"), ("kofam", "deepkoala"), ("eggnog", "deepkoala"))
+COMPARE_FEATURES = ("ko", "pathway", "module", "specialisation", "cazy")
+PASSING_STATUSES = frozenset({"threshold_passing", "heuristic_rescued"})
+MAX_CONFLICT_ROWS = 5000
 
 
 def entry_status(kos, accepted: set, alternative: set) -> str:
@@ -554,12 +565,192 @@ def cazy_data(input_dir: Path, use: bool, annotations: list, genome_of: dict, ge
 
 
 # ---------------------------------------------------------------------------
+# Compare enrichment overlay & diagnostics
+# ---------------------------------------------------------------------------
+
+def _finite_float(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text in ("-", "NA", "NaN", "nan"):
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def compare_data(compare_dir) -> dict | None:
+    """Load `kolach compare` enrichment tables for KEGG map and feature overlays."""
+    if compare_dir is None:
+        return None
+    from kolach.utils.tables import read_table
+
+    directory = Path(compare_dir).expanduser()
+    if not directory.is_dir():
+        raise FileNotFoundError(f"compare directory {directory} not found")
+
+    meta = _json_object(directory / "kolach_compare_metadata.json")
+    groups = sorted((meta.get("groups") or {}).keys())
+    group_sizes = {group: len(members) for group, members in (meta.get("groups") or {}).items()
+                   if isinstance(members, list)}
+    tables = {}
+    found_any = False
+    for feature_type in COMPARE_FEATURES:
+        path = directory / f"kolach_compare_{feature_type}_enrichment.tsv"
+        if not path.is_file():
+            continue
+        found_any = True
+        table = read_table(path, required=("feature",))
+        cols = list(table.columns)
+        table_groups = [col[2:] for col in cols if col.startswith("p_") and f"N_{col[2:]}" in cols]
+        if table_groups and not groups:
+            groups = table_groups
+        elif table_groups:
+            for grp in table_groups:
+                if grp not in groups:
+                    groups.append(grp)
+        entries = {}
+        for row in table.to_dicts():
+            feature = (row.get("feature") or "").strip()
+            if not feature:
+                continue
+            fractions = {}
+            for grp in table_groups:
+                frac = _finite_float(row.get(f"p_{grp}"))
+                if frac is not None:
+                    fractions[grp] = round(frac, 4)
+                if grp not in group_sizes:
+                    size = _finite_float(row.get(f"N_{grp}"))
+                    if size is not None:
+                        group_sizes[grp] = int(round(size))
+            assoc = (row.get("associated_groups") or "").strip()
+            if assoc == "-":
+                assoc = ""
+            score = _finite_float(row.get("enrichment_score"))
+            pval = _finite_float(row.get("unadjusted_p_value"))
+            qval = _finite_float(row.get("adjusted_q_value"))
+            entries[feature] = {
+                "s": round(score, 6) if score is not None else None,
+                "p": pval,
+                "q": qval,
+                "g": assoc,
+                "f": fractions,
+            }
+        tables[feature_type] = entries
+    if not found_any:
+        raise FileNotFoundError(f"no kolach_compare_*_enrichment.tsv tables found in {directory}")
+    return {
+        "groups": groups,
+        "group_sizes": group_sizes,
+        **{feature_type: tables.get(feature_type, {}) for feature_type in COMPARE_FEATURES},
+    }
+
+
+def _pairwise_summary(gene_ids, tool_calls: dict) -> tuple[dict, list]:
+    tool_counts = {tool: 0 for tool in DIAGNOSTIC_TOOLS}
+    pair_stats = {pair: [0, 0, 0, 0, 0] for pair in TOOL_PAIRS}  # both, agree, disagree, only_a, only_b
+    for gene_id in gene_ids:
+        calls = tool_calls.get(gene_id) or {}
+        for tool in DIAGNOSTIC_TOOLS:
+            if calls.get(tool):
+                tool_counts[tool] += 1
+        for a, b in TOOL_PAIRS:
+            ka = calls.get(a) or set()
+            kb = calls.get(b) or set()
+            if ka and kb:
+                pair_stats[(a, b)][0] += 1
+                if ka & kb:
+                    pair_stats[(a, b)][1] += 1
+                else:
+                    pair_stats[(a, b)][2] += 1
+            elif ka:
+                pair_stats[(a, b)][3] += 1
+            elif kb:
+                pair_stats[(a, b)][4] += 1
+    pairwise = [[a, b, *pair_stats[(a, b)]] for a, b in TOOL_PAIRS]
+    return tool_counts, pairwise
+
+
+def diagnostics_data(gene_rows: dict, genome_of: dict, genome_names: list, tool_calls: dict,
+                     conflict_evidence: dict) -> dict:
+    """Per-genome and overall annotation yield, consensus levels, pairwise agreement, and conflict genes."""
+    genome_index = {name: idx for idx, name in enumerate(genome_names)}
+    per_genome_ids = {name: [] for name in genome_names}
+    per_genome = {
+        name: {"total": 0, "annotated": 0, "levels": {lvl: 0 for lvl in CONSENSUS_LEVELS}}
+        for name in genome_names
+    }
+    overall_levels = {lvl: 0 for lvl in CONSENSUS_LEVELS}
+    overall_total = 0
+    overall_annotated = 0
+    conflicts = []
+    conflicts_total = 0
+
+    for gene_id, (row, calls, alternatives) in gene_rows.items():
+        genome = genome_of[gene_id]
+        per_genome_ids[genome].append(gene_id)
+        stats = per_genome[genome]
+        stats["total"] += 1
+        overall_total += 1
+        if calls:
+            stats["annotated"] += 1
+            overall_annotated += 1
+        level = (row.get("consensus_level") or "").strip() or ("unannotated" if not calls else "unknown")
+        stats["levels"][level] = stats["levels"].get(level, 0) + 1
+        overall_levels[level] = overall_levels.get(level, 0) + 1
+
+        if level in ("conflict", "conflict_priority"):
+            conflicts_total += 1
+            if len(conflicts) < MAX_CONFLICT_ROWS:
+                ev_by_tool = conflict_evidence.get(gene_id) or {}
+                if not ev_by_tool:
+                    # Fallback to per-tool KO columns in kolach_annotations.tsv when evidence table is absent.
+                    for tool in DIAGNOSTIC_TOOLS:
+                        raw = row.get(f"{tool}_ko")
+                        if not _missing(raw):
+                            ev_by_tool[tool] = [[ko, None, None, "called", ""] for ko in _kos(raw)]
+                conflicts.append({
+                    "id": gene_id,
+                    "g": genome_index[genome],
+                    "c": level,
+                    "a": calls[0] if calls else "",
+                    "x": alternatives,
+                    "d": "" if _missing(row.get("definition")) else row["definition"],
+                    "m": "" if _missing(row.get("evidence")) else row["evidence"],
+                    "t": ev_by_tool,
+                })
+
+    overall_tool_counts, overall_pairwise = _pairwise_summary(gene_rows.keys(), tool_calls)
+    for name in genome_names:
+        tc, pw = _pairwise_summary(per_genome_ids[name], tool_calls)
+        per_genome[name]["tools"] = tc
+        per_genome[name]["pairwise"] = pw
+
+    return {
+        "levels": list(CONSENSUS_LEVELS),
+        "tools": list(DIAGNOSTIC_TOOLS),
+        "overall": {
+            "total": overall_total,
+            "annotated": overall_annotated,
+            "levels": overall_levels,
+            "tools": overall_tool_counts,
+            "pairwise": overall_pairwise,
+        },
+        "per_genome": per_genome,
+        "conflicts": conflicts,
+        "conflicts_total": conflicts_total,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
 
 def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_cache=None, genomes=None,
                         gene_genome_map=None, genome_id=None, specialisation=None, layout=False, gffs=None,
-                        contigs=None) -> dict:
+                        contigs=None, compare_dir=None, metadata=None) -> dict:
     """Everything the viewer embeds, as one JSON-serialisable dict.
 
     Without `maps_cache` no KEGG map is listed. `layout=True` adds the gene
@@ -578,16 +769,17 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
     compounds = cache.get("compounds", {})
 
     annotations = _rows(annotations_path, ["gene_id", "accepted_ko", "alternative_kos", "definition",
-                                           "consensus_level", "evidence", *CAZY_FIELDS])
+                                           "consensus_level", "evidence", "kofam_ko", "deepkoala_ko", "eggnog_ko",
+                                           *CAZY_FIELDS])
     modules_path = read_path(input_dir, "kolach_kegg_modules.tsv")
     manifest = _json_object(input_dir / RUN_MANIFEST)
     gene_ids = [row["gene_id"] for row in annotations]
-    use, metadata, marker_sources = _specialisation_sources(input_dir, manifest, specialisation, gene_ids)
+    use, spec_metadata, marker_sources = _specialisation_sources(input_dir, manifest, specialisation, gene_ids)
     modules_rows = _rows(modules_path) if use and modules_path.is_file() else []
-    genome_of = gene_genomes(input_dir, gene_ids, modules_rows, metadata,
+    genome_of = gene_genomes(input_dir, gene_ids, modules_rows, spec_metadata,
                              gene_genome_map, genome_id, manifest=manifest)
-    if use and not _specialisation_groups_match(input_dir, genome_of, metadata, marker_sources):
-        use, metadata, modules_rows, marker_sources = False, {}, [], []
+    if use and not _specialisation_groups_match(input_dir, genome_of, spec_metadata, marker_sources):
+        use, spec_metadata, modules_rows, marker_sources = False, {}, [], []
     genome_names = list(dict.fromkeys(genome_of.values()))
     if genomes:
         unknown = [name for name in genomes if name not in genome_names]
@@ -623,22 +815,54 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
     for name in genome_names:
         alternative[name] -= accepted[name]
 
-    thresholds = {key: float(metadata.get(key, value)) for key, value in DEFAULT_THRESHOLDS.items()}
-    pathways = emerge_pathway_data(input_dir, use, metadata, genome_names, accepted, thresholds,
+    thresholds = {key: float(spec_metadata.get(key, value)) for key, value in DEFAULT_THRESHOLDS.items()}
+    pathways = emerge_pathway_data(input_dir, use, spec_metadata, genome_names, accepted, thresholds,
                                    {gene: genome_of[gene] for gene in gene_rows}, marker_sources)
     rule_kos = {ko[:6] for rule in pathways["rules"].values()
                 for text in [*rule["rx"].values(), rule["sig"]] for ko in re.findall(r"K\d{5,6}", text)}
     map_kos |= rule_kos
 
-    # Per-gene evidence, limited to KOs that appear on some map.
+    # Per-gene evidence (map KOs for drill-down, plus all-gene tool calls and conflict evidence for diagnostics).
     evidence = defaultdict(list)
+    tool_calls = defaultdict(lambda: defaultdict(set))
+    conflict_ids = {gene_id for gene_id, (row, _, _) in gene_rows.items()
+                    if (row.get("consensus_level") or "").strip() in ("conflict", "conflict_priority")}
+    conflict_evidence = defaultdict(lambda: defaultdict(list))
     evidence_path = read_path(input_dir, "kolach_evidence.tsv")
     if evidence_path.is_file():
         for row in _rows(evidence_path, ["gene_id", *EVIDENCE_FIELDS, "supporting_methods"]):
+            gene_id = row["gene_id"]
+            if gene_id not in gene_rows:
+                continue
             ko = row.get("ko") or ""
-            if row["gene_id"] in gene_rows and ko in map_kos:
-                evidence[row["gene_id"]].append(
+            if ko in map_kos:
+                evidence[gene_id].append(
                     [None if _missing(row.get(name)) else row[name] for name in EVIDENCE_FIELDS])
+            method = (row.get("method") or "").strip().lower()
+            if method in DIAGNOSTIC_TOOLS and ko:
+                orig = (row.get("original_status") or "").strip()
+                if orig in PASSING_STATUSES:
+                    tool_calls[gene_id][method].add(ko)
+                if gene_id in conflict_ids:
+                    score = row.get("deepkoala_probability") if method == "deepkoala" else row.get("bit_score")
+                    conflict_evidence[gene_id][method].append([
+                        ko,
+                        None if _missing(score) else score,
+                        None if _missing(row.get("e_value")) else row["e_value"],
+                        orig,
+                        "" if _missing(row.get("cross_method_status")) else row["cross_method_status"],
+                    ])
+    else:
+        for gene_id, (row, _, _) in gene_rows.items():
+            for tool in DIAGNOSTIC_TOOLS:
+                raw = row.get(f"{tool}_ko")
+                if not _missing(raw):
+                    tool_calls[gene_id][tool].update(_kos(raw))
+
+    diagnostics = diagnostics_data(gene_rows, genome_of, genome_names, tool_calls,
+                                   {gid: dict(val) for gid, val in conflict_evidence.items()})
+    compare = compare_data(compare_dir)
+    report_metadata = metadata_for_report(genome_names, metadata) if metadata else None
 
     genes, ko_genes, weak = [], defaultdict(list), {name: set() for name in genome_names}
     genome_index = {name: index for index, name in enumerate(genome_names)}
@@ -748,6 +972,9 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
         "pathways": pathways,
         "cazy": cazy,
         "layout": positions,
+        "diagnostics": diagnostics,
+        "compare": compare,
+        "metadata": report_metadata,
     }
 
 
@@ -772,7 +999,8 @@ def render_report(data: dict, output) -> Path:
 
 
 def build_report(input_dir, database_dir=None, output=None, *, genomes=None, maps_cache=None,
-                 gene_genome_map=None, genome_id=None, specialisation=None) -> Path:
+                 gene_genome_map=None, genome_id=None, specialisation=None, compare_dir=None,
+                 metadata=None) -> Path:
     """Write `kolach_pathways.html` for a finished `kolach annotate` output directory."""
     input_dir = Path(input_dir).expanduser()
     database_dir = Path(database_dir).expanduser() if database_dir else None
@@ -788,12 +1016,12 @@ def build_report(input_dir, database_dir=None, output=None, *, genomes=None, map
     modules_cache = (database_dir or maps_cache.parent) / "kegg_modules.json"
     data = collect_report_data(input_dir, maps_cache, hierarchy_json=hierarchy, modules_cache=modules_cache,
                                genomes=genomes, gene_genome_map=gene_genome_map, genome_id=genome_id,
-                               specialisation=specialisation)
+                               specialisation=specialisation, compare_dir=compare_dir, metadata=metadata)
     return render_report(data, Path(output) if output else output_path(input_dir, REPORT_FILE))
 
 
 def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None, gene_genome_map=None,
-                      genome_id=None, gffs=None, contigs=None, specialisation=None) -> Path:
+                      genome_id=None, gffs=None, contigs=None, specialisation=None, metadata=None) -> Path:
     """Write `kolach_genome_plot.html`: the circular genome plot of a finished annotate run.
 
     Contigs carry their genes' EMERGE function categories and CAZy substrates.
@@ -810,13 +1038,14 @@ def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None
         raise FileNotFoundError(f"{hierarchy} not found; run `kolach download` or omit --database-dir")
     data = collect_report_data(input_dir, None, hierarchy_json=hierarchy, genomes=genomes,
                                gene_genome_map=gene_genome_map, genome_id=genome_id, specialisation=specialisation,
-                               layout=True, gffs=gffs, contigs=contigs)
+                               layout=True, gffs=gffs, contigs=contigs, metadata=metadata)
     if not data["layout"]:
         raise ValueError("no gene positions: pass the genes' GFF with --gff (annotate --genome-fasta runs "
                          f"have {output_path(input_dir, PRODIGAL_GFF)}), and the contigs with --contigs")
-    # The plot needs no KEGG map, module or evidence data.
+    # The plot needs no KEGG map, module, diagnostics, compare or evidence data.
     data["meta"]["mode"] = "plot"
     data["modules"], data["module_calls"] = {}, {name: {} for name in data["genomes"]}
+    data["diagnostics"], data["compare"] = None, None
     for gene in data["genes"]:
         gene["e"] = []
     return render_report(data, Path(output) if output else output_path(input_dir, GENOME_PLOT_FILE))

@@ -28,6 +28,7 @@ from scipy.stats import chi2
 from kolach import package_version
 from kolach.metabolism.modules import MODULE_ID
 from kolach.metabolism.specialise import parse_bool, parse_kos
+from kolach.run.layout import ANNOTATIONS, read_path
 from kolach.utils.tables import (
     check_shape, lookup, parse_distinct, parse_table, raise_first_problem, read_table, repeated_rows, scan_table, strip,
     write_table,
@@ -633,11 +634,44 @@ def _file_record(path) -> dict:
     return {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def compare_groups(annotation_table, groups_file, output_dir, *, features=("ko",), gene_genome_map=None,
-                   genome_column=None, ko_column="accepted_ko", database_dir=None, metabolic_pathways=None,
-                   modules_table=None, include_ungrouped=False, qlambda=None, verbose=True) -> dict[str, Path]:
+def resolve_compare_inputs(*, annotation_dir=None, annotation_table=None, features=("ko",),
+                           metabolic_pathways=None, modules_table=None):
+    """Resolve `compare` table paths from `--annotation-dir`, with explicit flags overriding."""
+    if annotation_table is None and annotation_dir is None:
+        raise ValueError("Provide either annotation_table or annotation_dir")
+    if annotation_dir is not None:
+        directory = Path(annotation_dir).expanduser()
+        if not directory.is_dir():
+            raise FileNotFoundError(f"--annotation-dir not found or not a directory: {directory}")
+        if annotation_table is None:
+            candidate = read_path(directory, ANNOTATIONS)
+            if not candidate.is_file():
+                raise FileNotFoundError(f"{candidate} not found in --annotation-dir {directory}")
+            annotation_table = candidate
+        if metabolic_pathways is None and "specialisation" in features:
+            candidate = read_path(directory, "kolach_metabolic_pathways.tsv")
+            if candidate.is_file():
+                metabolic_pathways = candidate
+        if modules_table is None and "module" in features:
+            candidate = read_path(directory, "kolach_kegg_modules.tsv")
+            if candidate.is_file():
+                modules_table = candidate
+    return annotation_table, metabolic_pathways, modules_table
+
+
+def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=None, features=("ko",),
+                   gene_genome_map=None, genome_column=None, ko_column="accepted_ko", database_dir=None,
+                   metabolic_pathways=None, modules_table=None, include_ungrouped=False, qlambda=None,
+                   verbose=True) -> dict[str, Path]:
     """Run the enrichment for each feature type and write its tables; returns the written paths."""
     features = list(dict.fromkeys(features))
+    annotation_table, metabolic_pathways, modules_table = resolve_compare_inputs(
+        annotation_dir=annotation_dir,
+        annotation_table=annotation_table,
+        features=features,
+        metabolic_pathways=metabolic_pathways,
+        modules_table=modules_table,
+    )
     if qlambda is not None and not 0.05 <= qlambda < 1:
         raise ValueError("qlambda must be within [0.05, 1)")
     groups = read_groups(groups_file)
