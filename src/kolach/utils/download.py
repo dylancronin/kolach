@@ -5,6 +5,7 @@ from http.client import IncompleteRead
 import os
 from pathlib import Path
 import re
+import socket
 import tempfile
 import time
 from typing import Optional, Union
@@ -35,7 +36,14 @@ def _is_transient_error(exc: BaseException) -> bool:
     """Return True for transient HTTP status codes (429/5xx) and network/timeout errors."""
     if isinstance(exc, HTTPError):
         return exc.code in TRANSIENT_HTTP_STATUS
-    return isinstance(exc, (URLError, TimeoutError, ConnectionError, IncompleteRead))
+    if isinstance(exc, URLError):
+        # Retry only timeouts, dropped connections and temporary DNS failures;
+        # SSL errors, unknown hosts and other permanent reasons fail at once.
+        reason = exc.reason
+        if isinstance(reason, socket.gaierror):
+            return reason.errno == socket.EAI_AGAIN
+        return isinstance(reason, (TimeoutError, ConnectionError, IncompleteRead))
+    return isinstance(exc, (TimeoutError, ConnectionError, IncompleteRead))
 
 
 def _retry_delay(exc: BaseException, attempt: int, backoff: float) -> float:

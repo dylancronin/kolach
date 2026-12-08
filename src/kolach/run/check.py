@@ -162,9 +162,15 @@ def check_databases(database_dir) -> list[dict]:
     else:
         releases = sorted(child.name for child in deepkoala.iterdir()
                           if child.is_dir() and re.fullmatch(r"\d{6}", child.name)) if deepkoala.is_dir() else []
+        complete = [name for name in releases if (deepkoala / name / "manifest.json").is_file()]
         if not releases:
             results.append(_check_item("deepkoala", "warn", "not downloaded"))
-        elif (deepkoala / releases[-1] / "manifest.json").is_file():
+        elif complete and complete[-1] != releases[-1]:
+            # An interrupted newer download does not break an older complete release.
+            results.append(_check_item("deepkoala", "warn",
+                                       f"release {complete[-1]} complete; newer release {releases[-1]} incomplete "
+                                       "(missing manifest.json; 'latest' resolves to it)", release=complete[-1]))
+        elif complete:
             results.append(_check_item("deepkoala", "ok", f"release {releases[-1]} complete", release=releases[-1]))
         else:
             results.append(_check_item("deepkoala", "fail", f"release {releases[-1]} incomplete (missing manifest.json)",

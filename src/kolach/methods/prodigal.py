@@ -1,11 +1,26 @@
 """Parallel prokaryotic gene prediction via pyrodigal (metagenomic mode)."""
 from concurrent.futures import ThreadPoolExecutor
+import io
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Optional
 
 from kolach.utils.tables import open_text
+
+# A fresh GeneFinder per contig numbers every contig as sequence 1; these restore
+# Prodigal's run-wide <seqnum>_<n> IDs (seqnum = the contig's 1-based position).
+_HEADER_ID = re.compile(r"(?m)^(>[^\n]*?# ID=)1_(?=\d+;)")
+_GFF_SEQNUM = re.compile(r"(?m)^(# Sequence Data: seqnum=)1;")
+
+
+def _write_numbered(handle, write, seqnum: int, **options) -> None:
+    """Write one contig's records with Prodigal's run-wide sequence number."""
+    buffer = io.StringIO()
+    write(buffer, **options)
+    text = _HEADER_ID.sub(lambda m: f"{m.group(1)}{seqnum}_", buffer.getvalue())
+    handle.write(_GFF_SEQNUM.sub(lambda m: f"{m.group(1)}{seqnum};", text))
 
 
 def check_dependencies():
@@ -98,7 +113,8 @@ def predict_genes(genome_fasta, protein_fasta, gff_output=None, fna_output=None,
     workers = max(1, int(threads))
 
     def _find_contig_genes(sequence: str):
-        # A per-contig GeneFinder keeps seqnum/ID headers deterministic across thread counts.
+        # A per-contig GeneFinder keeps predictions independent of thread count;
+        # _write_numbered restores run-wide seqnum/ID numbering.
         return pyrodigal.GeneFinder(meta=True).find_genes(sequence)
 
     if workers == 1 or len(contigs) == 1:
@@ -115,23 +131,25 @@ def predict_genes(genome_fasta, protein_fasta, gff_output=None, fna_output=None,
 
         total_genes = 0
         with open(raw_proteins, "w", encoding="utf-8") as faa_handle:
-            for (contig_id, _), genes in zip(contigs, predictions):
+            for seqnum, ((contig_id, _), genes) in enumerate(zip(contigs, predictions), start=1):
                 total_genes += len(genes)
                 # include_stop=False omits trailing '*', which DeepKOALA maps to <unk>.
-                genes.write_translations(faa_handle, sequence_id=contig_id, include_stop=False)
+                _write_numbered(faa_handle, genes.write_translations, seqnum,
+                                sequence_id=contig_id, include_stop=False)
 
         if total_genes == 0 or raw_proteins.stat().st_size == 0:
             raise ValueError(f"pyrodigal predicted no proteins from '{genome_fasta}'.")
 
         if gff_path is not None:
             with open(raw_gff, "w", encoding="utf-8") as gff_handle:
-                for index, ((contig_id, _), genes) in enumerate(zip(contigs, predictions)):
-                    genes.write_gff(gff_handle, sequence_id=contig_id, header=(index == 0))
+                for seqnum, ((contig_id, _), genes) in enumerate(zip(contigs, predictions), start=1):
+                    _write_numbered(gff_handle, genes.write_gff, seqnum,
+                                    sequence_id=contig_id, header=(seqnum == 1))
 
         if fna_path is not None:
             with open(raw_fna, "w", encoding="utf-8") as fna_handle:
-                for (contig_id, _), genes in zip(contigs, predictions):
-                    genes.write_genes(fna_handle, sequence_id=contig_id)
+                for seqnum, ((contig_id, _), genes) in enumerate(zip(contigs, predictions), start=1):
+                    _write_numbered(fna_handle, genes.write_genes, seqnum, sequence_id=contig_id)
 
         shutil.copyfile(raw_proteins, protein_path)
         if gff_path is not None:

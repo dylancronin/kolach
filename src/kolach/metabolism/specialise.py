@@ -473,10 +473,17 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     # 4. Apply the original priorities; preserve empty cells and 'None detected'.
     specialisations = []
     assessments = []
+    # With one named genome (e.g. one genome of a multi-genome run), the other
+    # metadata rows are expected, so only a missing genome is worth a warning.
     joined_metadata = (
-        join_genome_metadata(products.keys(), genome_metadata)
+        join_genome_metadata(products.keys(), genome_metadata, warn_unmatched=genome_id is None)
         if genome_metadata is not None else None
     )
+    if genome_metadata is not None and genome_id is not None:
+        missing = [genome for genome in products if genome not in genome_metadata.rows]
+        if missing:
+            warnings.warn(f"Genome(s) missing from metadata '{genome_metadata.path.name}' "
+                          f"(filled with '-'): {', '.join(missing)}", UserWarning, stacklevel=2)
     cazy_assessment = ("dbcan" if cazy_from_dbcan else "imported_product" if cazy_product
                        or any(name.startswith("CAZy") for name in pathway_names) else "unassessed")
     for genome, calls in products.items():
