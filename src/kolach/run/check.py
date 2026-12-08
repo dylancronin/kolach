@@ -111,6 +111,25 @@ def check_tools() -> list[dict]:
     return tools
 
 
+def _check_eggnog(directory: Path) -> dict:
+    from kolach.methods.eggnog import ANNOTATION_DATABASE_FILES, DIAMOND_DATABASE, database_file_present, mmseqs_database
+
+    if directory.exists() and not directory.is_dir():
+        return _check_item("eggnog", "fail", f"expected directory, found file: {directory}")
+    if not directory.exists() or not any(directory.iterdir()):
+        return _check_item("eggnog", "warn", "not downloaded")
+    missing = [name for name in ANNOTATION_DATABASE_FILES if not database_file_present(directory / name)]
+    diamond = database_file_present(directory / DIAMOND_DATABASE)
+    mmseqs = mmseqs_database(directory) is not None
+    if not diamond and not mmseqs:
+        missing.append(f"{DIAMOND_DATABASE} or a complete MMseqs database")
+    if missing:
+        return _check_item("eggnog", "fail", f"incomplete (missing or empty {', '.join(missing)})",
+                           diamond=False, mmseqs=False)
+    modes = [name for name, present in (("diamond", diamond), ("mmseqs", mmseqs)) if present]
+    return _check_item("eggnog", "ok", f"database files present ({' + '.join(modes)})", diamond=diamond, mmseqs=mmseqs)
+
+
 def check_databases(database_dir) -> list[dict]:
     """Check database completeness and cache validity in `database_dir`."""
     root = Path(database_dir).expanduser()
@@ -134,19 +153,7 @@ def check_databases(database_dir) -> list[dict]:
             missing = [n for n, ok in (("profiles.hmm", has_profiles), ("ko_list", has_ko_list)) if not ok]
             results.append(_check_item("kofam", "fail", f"incomplete (missing {', '.join(missing)})"))
 
-    # eggNOG
-    eggnog = root / "eggnog"
-    markers = (".download_complete", "eggnog_proteins.dmnd", "eggnog.db")
-    if eggnog.exists() and not eggnog.is_dir():
-        results.append(_check_item("eggnog", "fail", f"expected directory, found file: {eggnog}"))
-    elif any((eggnog / name).exists() for name in markers):
-        has_mmseqs = any(eggnog.glob("eggnog.db.mmseqs*"))
-        detail = "complete (diamond + mmseqs)" if has_mmseqs else "complete (diamond)"
-        results.append(_check_item("eggnog", "ok", detail, mmseqs=has_mmseqs))
-    elif not eggnog.exists() or not any(eggnog.iterdir()):
-        results.append(_check_item("eggnog", "warn", "not downloaded"))
-    else:
-        results.append(_check_item("eggnog", "fail", "incomplete (missing eggnog.db / eggnog_proteins.dmnd)"))
+    results.append(_check_eggnog(root / "eggnog"))
 
     # DeepKOALA
     deepkoala = root / "deepkoala"

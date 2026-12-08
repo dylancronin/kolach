@@ -63,7 +63,7 @@ class TableShape:
 def scan_table(path, *, sep: str = "\t", encoding: str = "utf-8-sig") -> TableShape:
     """Stream the table once with `csv.reader`, without retaining its rows."""
     header, records, bad_width, blank_lines = None, 0, 0, 0
-    with open(path, encoding=encoding, newline="") as handle:
+    with open_text(path, encoding=encoding, errors="strict", newline="") as handle:
         reader = csv.reader(handle, delimiter=sep)
         # As in csv.DictReader, the first line is the header even when blank
         # (which leaves the table without column names).
@@ -93,7 +93,7 @@ def parse_table(path, shape: TableShape, *, columns: Optional[Iterable[str]] = N
     positions = [shape.header.index(column) for column in selected]
     if not shape.records:
         return pl.DataFrame({name: pl.Series([], dtype=pl.String) for name in selected})
-    if shape.blank_lines or _csv_records_needed(path, sep):
+    if shape.blank_lines or _is_gzip(path) or _csv_records_needed(path, sep):
         return _parse_with_csv(path, positions, selected, sep, encoding)
     frame = pl.read_csv(path, separator=sep, has_header=True, columns=sorted(positions), infer_schema=False,
                         quote_char=None, missing_utf8_is_empty_string=True, encoding="utf8")
@@ -135,7 +135,7 @@ def _csv_records_needed(path, sep: str = "\t") -> bool:
 def _parse_with_csv(path, positions, selected, sep, encoding) -> pl.DataFrame:
     """The selected columns of the csv module's records, for the inputs polars tokenises differently."""
     values = [[] for _ in positions]
-    with open(path, encoding=encoding, newline="") as handle:
+    with open_text(path, encoding=encoding, errors="strict", newline="") as handle:
         reader = csv.reader(handle, delimiter=sep)
         next(reader)  # the header
         for record in reader:
@@ -170,12 +170,14 @@ def check_shape(shape: TableShape, path, *, sep: str = "\t") -> None:
         raise ValueError(f"A row has the wrong number of {kind} fields in {path}")
 
 
-def open_text(path, *, encoding: str = "utf-8", errors: str = "replace"):
+def _is_gzip(path) -> bool:
+    return Path(path).suffix.lower() in (".gz", ".gzip")
+
+
+def open_text(path, *, encoding: str = "utf-8", errors: str = "replace", newline=None):
     """A text handle on a file, decompressing it when it is named .gz or .gzip."""
-    path = Path(path)
-    if path.suffix.lower() in (".gz", ".gzip"):
-        return gzip.open(path, "rt", encoding=encoding, errors=errors)
-    return open(path, "r", encoding=encoding, errors=errors)
+    opener = gzip.open if _is_gzip(path) else open
+    return opener(path, "rt", encoding=encoding, errors=errors, newline=newline)
 
 
 def write_table(frame: pl.DataFrame, destination, *, columns: Optional[list[str]] = None, sep: str = "\t",
@@ -211,7 +213,12 @@ def write_text_table(frame: pl.DataFrame, destination) -> None:
         frame = frame.with_columns(cells.fill_null(""))
     else:
         frame = frame.with_columns(pl.when(cells != "").then(cells))
-    frame.write_csv(destination, separator="\t", line_terminator="\n", quote_style="necessary", null_value="")
+    options = dict(separator="\t", line_terminator="\n", quote_style="necessary", null_value="")
+    if isinstance(destination, (str, Path)) and _is_gzip(destination):
+        with gzip.open(destination, "wb") as handle:
+            frame.write_csv(handle, **options)
+    else:
+        frame.write_csv(destination, **options)
 
 
 def _column_text(values: pl.Series, na_rep: str, float_format: Callable) -> list:

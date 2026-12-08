@@ -1,4 +1,5 @@
 """Unit tests for kolach.kegg.pathways KEGG hierarchy parsing and pathway annotation."""
+import gzip
 import io
 import json
 from pathlib import Path
@@ -124,6 +125,18 @@ class TestPathways(unittest.TestCase):
         self.assertEqual(row4["kegg_brite_category"], "-")
         self.assertEqual(row4["kegg_brite_subcategory"], "-")
         self.assertEqual(row4["kegg_brite_pathway"], "-")
+
+    def test_gzip_input_and_output_match_plain_tsv(self):
+        contents = b'gene_id\taccepted_ko\tdefinition\nNA\tK00844\t"literal\tdefinition"\n'
+        plain_input = self.tmp / "annotations.tsv"
+        plain_output = self.tmp / "pathways.tsv"
+        gzip_input = self.tmp / "annotations.tsv.gz"
+        gzip_output = self.tmp / "pathways.tsv.gz"
+        plain_input.write_bytes(contents)
+        gzip_input.write_bytes(gzip.compress(contents))
+        annotate_pathways(plain_input, plain_output, self.tmp, verbose=False)
+        annotate_pathways(gzip_input, gzip_output, self.tmp, verbose=False)
+        self.assertEqual(gzip.decompress(gzip_output.read_bytes()), plain_output.read_bytes())
 
     def test_reannotate_existing_table(self):
         tsv_content = (

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import math
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from typing import Iterable
 
 from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, genome_name
@@ -29,6 +30,7 @@ _KO_TOKEN = re.compile(r"K\d{5,6}")
 _MISSING_TOKENS = frozenset({"", "-", "None", "nan"})
 _ANVIO_COLUMNS = ["gene_callers_id", "source", "accession", "function", "e_value"]
 _MONTH_ABBR = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+_MODEL_TRANSL_TABLE = re.compile(r"(?:^|;)transl_table=([0-9]+)(?:;|$)")
 
 
 def _is_missing(value: str | None) -> bool:
@@ -58,6 +60,46 @@ def _gff_stem(path: Path) -> str:
     if path.suffix.lower() in COMPRESSED_SUFFIXES:
         path = path.with_suffix("")
     return path.stem
+
+
+def _export_path(directory: Path, filename: str) -> Path:
+    if Path(filename).name != filename or filename in (".", ".."):
+        raise ValueError(f"Unsafe export filename: {filename!r}")
+    return directory / filename
+
+
+def _publish_exports(staged, destination: Path, inputs: list[Path]) -> dict[str, list[Path]]:
+    """Validate every destination before publishing any generated file."""
+    protected = {path.resolve() for path in inputs}
+    identities = set()
+    for path in protected:
+        if path.exists():
+            stat = path.stat()
+            identities.add((stat.st_dev, stat.st_ino))
+
+    outputs = {}
+    seen = set()
+    for fmt, paths in staged.items():
+        outputs[fmt] = []
+        for path in paths:
+            final = destination / path.name
+            if final in seen:
+                raise ValueError(f"Multiple exports would write to {final}")
+            seen.add(final)
+            if final.resolve() in protected:
+                raise ValueError(f"Export output would overwrite an input file: {final}")
+            if final.exists():
+                stat = final.stat()
+                if (stat.st_dev, stat.st_ino) in identities:
+                    raise ValueError(f"Export output would overwrite an input file: {final}")
+            if final.is_symlink() or (final.exists() and not final.is_file()):
+                raise ValueError(f"Export output is not a regular file: {final}")
+            outputs[fmt].append(final)
+
+    for fmt, paths in staged.items():
+        for path, final in zip(paths, outputs[fmt]):
+            path.replace(final)
+    return outputs
 
 
 def _gff3_escape(value: str) -> str:
@@ -345,6 +387,7 @@ def _export_anvio(
     output_dir: Path,
     *,
     include_alternatives: bool = False,
+    gene_map: Path | None = None,
 ) -> list[Path]:
     out_path = output_dir / "kolach_anvio_functions.tsv"
     records: list[dict[str, str]] = []
@@ -389,35 +432,46 @@ def _export_anvio(
                     "e_value": "0.0",
                 })
 
+    mapping = {}
+    if gene_map is not None:
+        table = read_table(gene_map, required=("gene_id", "gene_callers_id"))
+        for gene, target in table.select("gene_id", "gene_callers_id").iter_rows():
+            if not gene or gene in mapping:
+                raise ValueError(f"Missing or duplicate gene_id {gene!r} in anvi'o gene map {gene_map}")
+            mapping[gene] = target
+
+    used_ids = {}
+    exported_ids = {}
+    for gene in dict.fromkeys(record["gene_callers_id"] for record in records):
+        target = gene if gene_map is None else mapping.get(gene)
+        if target is None or not re.fullmatch(r"[0-9]+", target):
+            raise ValueError(
+                f"Gene {gene!r} needs an integer gene_callers_id in the target anvi'o database. "
+                "Supply --anvio-gene-map with gene_id and gene_callers_id columns."
+            )
+        number = int(target)
+        if number in used_ids:
+            raise ValueError(f"Genes {used_ids[number]!r} and {gene!r} share anvi'o gene_callers_id {number}")
+        used_ids[number] = gene
+        exported_ids[gene] = target
+    for record in records:
+        record["gene_callers_id"] = exported_ids[record["gene_callers_id"]]
     write_records(records, out_path, _ANVIO_COLUMNS)
     return [out_path]
 
 
 def _export_fasta(
     index: _AnnotationIndex,
-    run_dir: Path,
     output_dir: Path,
     *,
-    protein_fasta: list[Path],
-    known_genomes: list[str],
-    all_genomes: list[str],
+    sources: list[tuple[Path, str | None]],
     is_multi: bool,
 ) -> list[Path]:
-    sources = _discover_gene_files(
-        run_dir,
-        explicit=protein_fasta,
-        suffix=".faa",
-        single_logical_name="prodigal_proteins.faa",
-        known_genomes=known_genomes,
-        all_genomes=all_genomes,
-        is_multi=is_multi,
-        kind_label="Protein FASTA",
-    )
     written: list[Path] = []
     use_per_genome_names = len(sources) > 1 or (is_multi and all(owner for _, owner in sources))
     for path, owner in sources:
         out_name = f"{owner or genome_name(path)}.faa" if use_per_genome_names else "kolach_proteins.faa"
-        out_path = output_dir / out_name
+        out_path = _export_path(output_dir, out_name)
         with open(out_path, "w", encoding="utf-8", newline="\n") as out:
             for seq_id, rest, seq in _read_fasta_records(path):
                 row = index.lookup([seq_id], genome=owner)
@@ -466,31 +520,18 @@ def _format_gff_attributes(pairs: list[tuple[str, str]]) -> str:
 
 def _export_gff3(
     index: _AnnotationIndex,
-    run_dir: Path,
     output_dir: Path,
     *,
-    gff: list[Path],
-    known_genomes: list[str],
-    all_genomes: list[str],
+    sources: list[tuple[Path, str | None]],
     is_multi: bool,
 ) -> list[Path]:
-    sources = _discover_gene_files(
-        run_dir,
-        explicit=gff,
-        suffix=".gff",
-        single_logical_name="prodigal_genes.gff",
-        known_genomes=known_genomes,
-        all_genomes=all_genomes,
-        is_multi=is_multi,
-        kind_label="GFF",
-    )
     written: list[Path] = []
     use_per_genome_names = len(sources) > 1 or (is_multi and all(owner for _, owner in sources))
     managed_keys = {"ko", "product", "consensus_level", "dbcan"}
 
     for path, owner in sources:
         out_name = f"{owner or _gff_stem(path)}.gff3" if use_per_genome_names else "kolach_annotations.gff3"
-        out_path = output_dir / out_name
+        out_path = _export_path(output_dir, out_name)
         with open_text(path) as handle, open(out_path, "w", encoding="utf-8", newline="\n") as out:
             in_fasta = False
             saw_version = False
@@ -596,10 +637,17 @@ def _format_gbk_origin(sequence: str) -> list[str]:
 def _read_gff_cds_by_contig(path: Path) -> dict[str, list[dict]]:
     """Parse CDS features from a GFF3 file grouped by contig."""
     by_contig: dict[str, list[dict]] = defaultdict(list)
+    model_table = "11"
     with open_text(path) as handle:
         for raw_line in handle:
             if raw_line.startswith("##FASTA"):
                 break
+            if raw_line.startswith("# Sequence Data:"):
+                model_table = "11"
+            elif raw_line.startswith("# Model Data:"):
+                match = _MODEL_TRANSL_TABLE.search(raw_line.rstrip())
+                if match:
+                    model_table = match.group(1)
             if raw_line.startswith("#") or not raw_line.strip():
                 continue
             cells = raw_line.rstrip("\r\n").split("\t")
@@ -614,6 +662,10 @@ def _read_gff_cds_by_contig(path: Path) -> dict[str, list[dict]]:
             phase_raw = cells[7].strip()
             phase = int(phase_raw) if phase_raw in {"0", "1", "2"} else 0
             attr_map = dict(_parse_gff_attributes(cells[8]))
+            default_table = model_table if cells[1].lower().startswith(("prodigal", "pyrodigal")) else "11"
+            transl_table = attr_map.get("transl_table", default_table)
+            if not re.fullmatch(r"[1-9][0-9]*", transl_table):
+                raise ValueError(f"Invalid transl_table {transl_table!r} for contig {cells[0]!r} in {path}")
             attr_id = attr_map.get("ID", "")
             candidates = _cds_candidate_ids(cells[0], cells[1], attr_id)
             by_contig[cells[0]].append({
@@ -621,6 +673,7 @@ def _read_gff_cds_by_contig(path: Path) -> dict[str, list[dict]]:
                 "end": end,
                 "strand": strand,
                 "phase": phase,
+                "transl_table": transl_table,
                 "candidates": candidates,
                 "locus_tag": candidates[0] if candidates else f"{cells[0]}_{start}_{end}",
             })
@@ -631,12 +684,11 @@ def _read_gff_cds_by_contig(path: Path) -> dict[str, list[dict]]:
 
 def _export_genbank(
     index: _AnnotationIndex,
-    run_dir: Path,
     output_dir: Path,
     *,
-    gff: list[Path],
+    gff_sources: list[tuple[Path, str | None]],
     contigs: list[Path],
-    protein_fasta: list[Path],
+    protein_sources: list[tuple[Path, str | None]],
     known_genomes: list[str],
     all_genomes: list[str],
     is_multi: bool,
@@ -646,34 +698,6 @@ def _export_genbank(
     for p in contigs:
         if not p.is_file():
             raise FileNotFoundError(f"Contig FASTA file not found: {p}")
-
-    gff_sources = _discover_gene_files(
-        run_dir,
-        explicit=gff,
-        suffix=".gff",
-        single_logical_name="prodigal_genes.gff",
-        known_genomes=known_genomes,
-        all_genomes=all_genomes,
-        is_multi=is_multi,
-        kind_label="GFF",
-    )
-
-    # Protein translations are optional; auto-discover if present, ignore if absent when not explicitly supplied.
-    protein_sources: list[tuple[Path, str | None]] = []
-    try:
-        protein_sources = _discover_gene_files(
-            run_dir,
-            explicit=protein_fasta,
-            suffix=".faa",
-            single_logical_name="prodigal_proteins.faa",
-            known_genomes=known_genomes,
-            all_genomes=all_genomes,
-            is_multi=is_multi,
-            kind_label="Protein FASTA",
-        )
-    except FileNotFoundError:
-        if protein_fasta:
-            raise
 
     # Build per-genome protein lookup: (owner, seq_id) -> sequence, plus fallback seq_id -> sequence (single-genome only).
     proteins_by_owner: dict[tuple[str | None, str], str] = {}
@@ -719,13 +743,20 @@ def _export_genbank(
                 "or place them in genome-named directories."
             )
         cds_by_contig = _read_gff_cds_by_contig(gff_path)
+        records_by_file = [_read_fasta_records(path) for path in contig_files]
+        contig_ids = [name for records in records_by_file for name, _, _ in records]
+        if not contig_ids or len(set(contig_ids)) != len(contig_ids):
+            raise ValueError(f"Contig FASTA files for {gff_path} are empty or contain duplicate contig IDs")
+        absent = cds_by_contig.keys() - set(contig_ids)
+        if absent:
+            raise ValueError(f"CDS contigs in {gff_path} are missing from the contig FASTA: {', '.join(sorted(absent))}")
         genome_label = owner or genome_name(contig_files[0])
         out_name = f"{genome_label}.gbk" if use_per_genome_names else "kolach_annotations.gbk"
-        out_path = output_dir / out_name
+        out_path = _export_path(output_dir, out_name)
 
         with open(out_path, "w", encoding="utf-8", newline="\n") as out:
-            for c_path in contig_files:
-                for contig_id, _, seq in _read_fasta_records(c_path):
+            for records in records_by_file:
+                for contig_id, _, seq in records:
                     seq_len = len(seq)
                     locus_name = re.sub(r"\s+", "_", contig_id) or "contig"
                     out.write(
@@ -762,7 +793,7 @@ def _export_genbank(
                             out.write(line + "\n")
                         for line in _format_gbk_qualifier("codon_start", str(cds["phase"] + 1), quoted=False):
                             out.write(line + "\n")
-                        for line in _format_gbk_qualifier("transl_table", "11", quoted=False):
+                        for line in _format_gbk_qualifier("transl_table", cds["transl_table"], quoted=False):
                             out.write(line + "\n")
 
                         product = "hypothetical protein"
@@ -819,6 +850,7 @@ def export_annotations(
     protein_fasta: Iterable[str | Path] | str | Path | None = None,
     contigs: Iterable[str | Path] | str | Path | None = None,
     genomes: Iterable[str] | None = None,
+    anvio_gene_map: str | Path | None = None,
 ) -> dict[str, list[Path]]:
     """Export Kolach annotations to one or more bioinformatics formats.
 
@@ -842,6 +874,8 @@ def export_annotations(
         Contig nucleotide FASTA file(s) (required for ``genbank`` export).
     genomes:
         Optional subset of genomes to export (for multi-genome runs).
+    anvio_gene_map:
+        Optional TSV mapping Kolach gene_id to integer gene_callers_id in the target anvi'o database.
 
     Returns
     -------
@@ -857,6 +891,8 @@ def export_annotations(
             f"Unsupported export format(s): {', '.join(invalid)}. "
             f"Valid formats: {', '.join(EXPORT_FORMATS)}"
         )
+    if anvio_gene_map is not None and "anvio" not in selected:
+        raise ValueError("An anvi'o gene map requires the anvio export format")
 
     table_path, run_dir = _resolve_annotation_table(annotation_dir, annotation_table)
     rows, known_genomes, all_genomes, is_multi = _load_annotations(table_path, genomes_filter=genomes)
@@ -868,29 +904,45 @@ def export_annotations(
     gff_paths = _normalize_paths(gff)
     fasta_paths = _normalize_paths(protein_fasta)
     contig_paths = _normalize_paths(contigs)
+    gene_map = Path(anvio_gene_map).expanduser() if anvio_gene_map is not None else None
 
-    written: dict[str, list[Path]] = {}
-    for fmt in selected:
-        if fmt == "kegg-mapper":
-            written[fmt] = _export_kegg_mapper(rows, out_dir, include_alternatives=include_alternatives)
-        elif fmt == "anvio":
-            written[fmt] = _export_anvio(rows, out_dir, include_alternatives=include_alternatives)
-        elif fmt == "fasta":
-            written[fmt] = _export_fasta(
-                index, run_dir, out_dir,
-                protein_fasta=fasta_paths, known_genomes=known_genomes,
-                all_genomes=all_genomes, is_multi=is_multi,
+    gff_sources = []
+    if "gff3" in selected or "genbank" in selected:
+        gff_sources = _discover_gene_files(
+            run_dir, explicit=gff_paths, suffix=".gff", single_logical_name="prodigal_genes.gff",
+            known_genomes=known_genomes, all_genomes=all_genomes, is_multi=is_multi, kind_label="GFF",
+        )
+    protein_sources = []
+    if "fasta" in selected or "genbank" in selected:
+        try:
+            protein_sources = _discover_gene_files(
+                run_dir, explicit=fasta_paths, suffix=".faa", single_logical_name="prodigal_proteins.faa",
+                known_genomes=known_genomes, all_genomes=all_genomes, is_multi=is_multi, kind_label="Protein FASTA",
             )
-        elif fmt == "gff3":
-            written[fmt] = _export_gff3(
-                index, run_dir, out_dir,
-                gff=gff_paths, known_genomes=known_genomes,
-                all_genomes=all_genomes, is_multi=is_multi,
-            )
-        elif fmt == "genbank":
-            written[fmt] = _export_genbank(
-                index, run_dir, out_dir,
-                gff=gff_paths, contigs=contig_paths, protein_fasta=fasta_paths,
-                known_genomes=known_genomes, all_genomes=all_genomes, is_multi=is_multi,
-            )
-    return written
+        except FileNotFoundError:
+            # GenBank can omit translations when no protein file was requested.
+            if "fasta" in selected or fasta_paths:
+                raise
+
+    inputs = [table_path, *gff_paths, *fasta_paths, *contig_paths,
+              *(path for path, _ in gff_sources + protein_sources)]
+    if gene_map is not None:
+        inputs.append(gene_map)
+    with TemporaryDirectory(prefix=".kolach-export-", dir=out_dir) as temp:
+        staging = Path(temp)
+        written: dict[str, list[Path]] = {}
+        for fmt in selected:
+            if fmt == "kegg-mapper":
+                written[fmt] = _export_kegg_mapper(rows, staging, include_alternatives=include_alternatives)
+            elif fmt == "anvio":
+                written[fmt] = _export_anvio(rows, staging, include_alternatives=include_alternatives, gene_map=gene_map)
+            elif fmt == "fasta":
+                written[fmt] = _export_fasta(index, staging, sources=protein_sources, is_multi=is_multi)
+            elif fmt == "gff3":
+                written[fmt] = _export_gff3(index, staging, sources=gff_sources, is_multi=is_multi)
+            elif fmt == "genbank":
+                written[fmt] = _export_genbank(
+                    index, staging, gff_sources=gff_sources, contigs=contig_paths, protein_sources=protein_sources,
+                    known_genomes=known_genomes, all_genomes=all_genomes, is_multi=is_multi,
+                )
+        return _publish_exports(written, out_dir, inputs)

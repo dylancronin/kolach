@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import polars as pl
-
 from kolach.run.layout import ANNOTATIONS, read_path
 from kolach.utils.tables import read_table
 
@@ -35,10 +33,11 @@ def _count_called(path: Path) -> int | None:
     return int(table["called"].str.strip_chars().str.to_lowercase().is_in(["true", "1", "yes"]).sum())
 
 
-def compute_qc_summary(output_dir) -> dict | None:
+def compute_qc_summary(output_dir, *, include_specialisations: bool = True) -> dict | None:
     """Compute a compact QC summary from a finished `kolach annotate` output directory.
 
-    Returns None when `annotations/kolach_annotations.tsv` is absent.
+    Returns None when `annotations/kolach_annotations.tsv` is absent. During
+    annotation, the workflow settings determine whether to read metabolism tables.
     """
     output_dir = Path(output_dir).expanduser()
     annotations_path = read_path(output_dir, ANNOTATIONS)
@@ -77,9 +76,14 @@ def compute_qc_summary(output_dir) -> dict | None:
         "annotated_pct": annotated_pct,
         "genomes": genomes,
         "consensus_levels": consensus_levels,
-        "called_kegg_modules": _count_called(read_path(output_dir, MODULES_TABLE)),
-        "called_emerge_pathways": _count_called(read_path(output_dir, PATHWAYS_TABLE)),
-        "called_cazy_substrates": _count_called(read_path(output_dir, CAZY_TABLE)),
+        **{
+            key: _count_called(read_path(output_dir, table_name)) if include_specialisations else None
+            for key, table_name in (
+                ("called_kegg_modules", MODULES_TABLE),
+                ("called_emerge_pathways", PATHWAYS_TABLE),
+                ("called_cazy_substrates", CAZY_TABLE),
+            )
+        },
     }
 
 

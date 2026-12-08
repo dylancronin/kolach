@@ -792,7 +792,9 @@ class TestSpecialiseMetadata(unittest.TestCase):
                 paths = specialise(ann, out, genome_column="genome", metadata_path=meta_tsv)
 
             # Warnings for missing g2 and extra g_extra
-            self.assertEqual(len(caught), 2)
+            messages = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+            self.assertEqual(sum("missing from metadata" in message and "g2" in message for message in messages), 1)
+            self.assertEqual(sum("not present in this run" in message and "g_extra" in message for message in messages), 1)
             rows = read_rows(paths["specialisations"])
             self.assertEqual(
                 list(rows[0].keys()),

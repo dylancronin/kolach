@@ -414,7 +414,8 @@ class TestDatabaseDetection(unittest.TestCase):
             self.assertEqual(cli.downloaded_databases(tmp, deepkoala_release="202501"), ["eggnog"])
             # The default eggNOG download has no MMseqs database.
             self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["deepkoala"])
-            (Path(tmp) / "eggnog" / "eggnog.db.mmseqs").touch()
+            for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
+                (Path(tmp) / "eggnog" / f"eggnog.db.mmseqs{suffix}").write_text("fixture")
             self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["eggnog", "deepkoala"])
 
     def test_annotate_defaults_to_downloaded_databases(self):
@@ -726,7 +727,10 @@ class TestNewCliFeatures(unittest.TestCase):
                 cli.main(["annotate", "-p", str(fasta), "-D", str(db), "-d", "kofam", "-o", str(out)])
             self.assertIn("QC summary: 3 genes, 2 annotated (66.7%)", err.getvalue())
             recorded = json.loads((out / "kolach_run.json").read_text())
-            self.assertEqual(recorded["qc_summary"], summary)
+            self.assertEqual(recorded["qc_summary"], {
+                **summary, "called_kegg_modules": None, "called_emerge_pathways": None, "called_cazy_substrates": None,
+            })
+            self.assertNotIn("Called:", err.getvalue())
 
             # A failed QC summary warns but still writes kolach_run.json with qc_summary=None.
             with mock.patch.multiple(cli, remove_run_manifest=manifest_module.remove_run_manifest,
@@ -840,12 +844,14 @@ class TestNewCliFeatures(unittest.TestCase):
         with mock.patch("kolach.analysis.export.export_annotations",
                         return_value={"kegg-mapper": [Path("out/kegg.tsv")]}) as exp, \
                 contextlib.redirect_stdout(io.StringIO()):
-            cli.main(["export", "-a", "run_dir", "-o", "out", "-f", "kegg-mapper", "anvio", "-A", "-g", "mag1"])
+            cli.main(["export", "-a", "run_dir", "-o", "out", "-f", "kegg-mapper", "anvio",
+                      "-A", "-g", "mag1", "--anvio-gene-map", "anvio-ids.tsv"])
         self.assertEqual(exp.call_args.args, ("out",))
         self.assertEqual(exp.call_args.kwargs["annotation_dir"], "run_dir")
         self.assertEqual(exp.call_args.kwargs["formats"], ["kegg-mapper", "anvio"])
         self.assertTrue(exp.call_args.kwargs["include_alternatives"])
         self.assertEqual(exp.call_args.kwargs["genomes"], ["mag1"])
+        self.assertEqual(exp.call_args.kwargs["anvio_gene_map"], "anvio-ids.tsv")
 
 
 if __name__ == "__main__":

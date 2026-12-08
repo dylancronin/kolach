@@ -277,7 +277,8 @@ def build_run_manifest(config: dict, *, argv, genomes, input_type, qc_summary=_U
     if qc_summary is _UNSET:
         from kolach.run.summary import compute_qc_summary
 
-        qc_summary = compute_qc_summary(config["output_dir"])
+        qc_summary = compute_qc_summary(config["output_dir"],
+                                        include_specialisations=_truthy(config.get("add_specialisations")))
     return {
         "manifest_version": MANIFEST_VERSION,
         "kolach_version": package_version(),

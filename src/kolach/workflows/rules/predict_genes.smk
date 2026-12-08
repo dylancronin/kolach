@@ -1,4 +1,5 @@
 from kolach.methods.prodigal import predict_genes
+from kolach.run.manifest import _package_version
 
 rule predict_genes:
     input:
@@ -9,6 +10,8 @@ rule predict_genes:
         gff=run_output("prodigal_genes.gff")
     threads:
         int(config.get("threads", 1))
+    params:
+        predictor=("pyrodigal", _package_version("pyrodigal"))
     # Chunk size and the gene-genome map are read from config here, not given
     # as params: a params change makes Snakemake rerun this rule and so every
     # annotation tool downstream, although neither changes the predicted genes.
