@@ -1,4 +1,4 @@
-from kolach.analysis.integrate import integrate_annotations
+from kolach.analysis.integrate import SUMMARY_COLUMNS, integrate_annotations
 
 # Light step: runs in the controller job under --executor slurm.
 localrules: integrate_annotations
@@ -15,6 +15,7 @@ rule integrate_annotations:
         tsv=temp(run_output(".kolach_annotations_raw.tsv")) if ADD_PATHWAYS else stage_output(run_output("kolach_annotations.tsv")),
         evidence=stage_output(run_output("kolach_evidence.tsv"))
     params:
+        summary_columns=tuple(SUMMARY_COLUMNS),
         database_dir=config.get("database_dir"),
         eggnog_min_bitscore=float(config.get("eggnog_min_bitscore", 60.0)),
         eggnog_max_evalue=float(config.get("eggnog_max_evalue", 1e-5)),

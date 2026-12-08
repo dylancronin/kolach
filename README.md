@@ -94,7 +94,7 @@ kolach annotate \
 
 By default `annotate` uses every annotation database (kofam, eggnog, deepkoala, dbcan) already downloaded in `--database-dir`, and prints the list it picked. Pass `--databases` to run only some of them, e.g. `--databases kofam eggnog`.
 
-To start from a nucleotide genome FASTA instead of predicted proteins, pass `--genome-fasta` in place of `--protein-fasta`. `kolach` will first run `pprodigal` (`prodigal -p meta`) in parallel to write `genes/proteins.faa`, `genes/genes.fna`, and `genes/genes.gff` (or `genes/<genome>.{faa,fna,gff}` for several genomes), then annotate the predicted proteins. The terminal `*` stop codon is removed from the predicted proteins, so they match stop-free inputs (DeepKOALA would otherwise read `*` as an unknown residue). A `--gene-genome-map` must use the predicted gene IDs (`<contig>_<n>`); it is checked as soon as gene prediction finishes.
+To start from a nucleotide genome FASTA instead of predicted proteins, pass `--genome-fasta` in place of `--protein-fasta`. `kolach` runs pyrodigal in metagenomic mode to write `genes/proteins.faa`, `genes/genes.fna`, and `genes/genes.gff` (or `genes/<genome>.{faa,fna,gff}` for several genomes), then annotates the predicted proteins. Translation omits terminal `*` characters because DeepKOALA reads them as unknown residues. When you supply a `--gene-genome-map`, Kolach checks it against the predicted gene IDs (`<contig>_<n>`).
 
 #### Several genomes in one run
 
@@ -134,9 +134,9 @@ When the workflow succeeds, `annotate` writes `kolach_run.json` to `--output-dir
 A gzipped protein FASTA is decompressed to a temporary `.input_proteins.faa` under `genes/` (`.<genome>.input.faa` with several genomes), which the tools read and which is deleted when they finish.
 
 Key options:
-- `--protein-fasta` / `--genome-fasta`: Input protein FASTA(s), or nucleotide genome FASTA(s), as files or directories (mutually exclusive; `--genome-fasta` runs `pprodigal -p meta` before annotation; several FASTAs are annotated together as described above).
+- `--protein-fasta` / `--genome-fasta` select protein or nucleotide FASTA inputs as files or directories. Genome inputs run through pyrodigal before annotation.
 - `--databases`: Annotation databases to run (default: all of kofam, eggnog, deepkoala and dbcan found in `--database-dir`).
-- `--prodigal-chunksize`: Sequences per `pprodigal` chunk (`-C`) with `--genome-fasta` (default: auto-sized to `ceil(contigs / threads)`, capped at `2000`).
+- `--prodigal-chunksize` is deprecated and accepted for compatibility. Pyrodigal schedules contigs directly.
 - `--deepkoala-model`: `full` (complete proteins, default) or `frag` (metagenomic fragments).
 - `--device`: Compute device for DeepKOALA (`auto`, `cpu`, or `cuda`).
 - `--batch-size`: Batch size for DeepKOALA inference (default: `64`).
@@ -289,6 +289,10 @@ kolach plot-genome -a kolach_output -D /path/to/databases --gff genes.gff --cont
 - **Interaction:** hover for a gene or cluster summary; click for its genes, KOs, dbCAN families and pathways (which open the pathway or substrate views). Switches show all EMERGE pathways with features instead of called ones, and hide CAZy substrates. The side panel lists every category's gene and cluster counts and every plotted gene.
 - `--gff` takes one or more GFF3 files (Prodigal's, or another caller's such as DRAM's `genes.gff`); genes are matched by their `ID` attribute or Prodigal's `<contig>_<n>` names, with or without a multi-genome run's `<genome>__` prefix. `--contigs` takes contig FASTA files. `--database-dir` is optional and only adds gene symbols. `--genomes`, `--genome-id` and `--gene-genome-map` work as for `kolach report`.
 - When genomes share gene or contig IDs, name each genome's GFF and FASTA after that genome or put them in a genome-named folder. Give a pooled file a distinct name and use IDs that identify its genomes unambiguously.
+
+### 8. Exporting to anvi’o
+
+Use `kolach export --annotation-dir kolach_output --output-dir exports --formats anvio` to write a functions table for `anvi-import-functions`. If the annotation table uses integer gene IDs from the target contigs database, they are used directly. For other IDs, pass `--anvio-gene-map` with a TSV containing `gene_id` and `gene_callers_id`. Use the integer IDs from the target database and the full Kolach gene IDs, including genome prefixes when present.
 
 ## Consensus & Integration Workflow
 

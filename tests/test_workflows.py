@@ -405,7 +405,55 @@ class TestWorkflowDryRun(unittest.TestCase):
                     local.update(name.strip() for name in line.split(":", 1)[1].split(","))
         self.assertEqual(local, {"all", "integrate_annotations", "annotate_pathways", "specialise_genomes",
                                  "combine_genomes", "decompress_proteins", "download_kegg_hierarchy",
-                                 "download_kegg_modules", "download_kegg_maps", "build_report"})
+                                 "download_kegg_modules", "download_kegg_maps", "build_report", "build_genome_plot"})
+
+    def test_annotate_add_genome_plot_single_and_multi_genome(self):
+        from kolach.run import manifest
+
+        genome1 = self.dir / "bin1.fna"
+        genome1.write_text(">c1\nATGAAACCCGGGTTTTAA\n")
+        genome2 = self.dir / "bin2.fna"
+        genome2.write_text(">c1\nATGAAACCCGGGTTTTAA\n")
+        (self.db / "ko00001.json").write_text("{}")
+
+        # Single genome (also verify "None"/"" string coercion for optional paths)
+        cfg1 = {
+            "database_dir": str(self.db), "genome_fasta": str(genome1),
+            "output_dir": str(self.dir / "out1"), "databases": ["kofam"], "add_genome_plot": True,
+            "metadata": "None", "gene_genome_map": "",
+        }
+        out1 = self.dry_run("annotate.smk", cfg1)
+        self.assertIn("rule build_genome_plot:", out1)
+        self.assertIn("visualizations/kolach_genome_plot.html", out1)
+        recorded1 = manifest.output_records(cfg1, [{"name": "bin1", "fasta": str(genome1)}], True)
+        self.assertEqual({str(self.dir / "out1" / name) for name in recorded1}, self.all_inputs(out1))
+
+        # Multi genome
+        cfg2 = {
+            "database_dir": str(self.db), "output_dir": str(self.dir / "out2"), "databases": ["kofam"],
+            "genomes": [{"name": "bin1", "fasta": str(genome1)}, {"name": "bin2", "fasta": str(genome2)}],
+            "input_type": "genome", "add_genome_plot": True,
+        }
+        out2 = self.dry_run("annotate.smk", cfg2)
+        self.assertIn("rule build_genome_plot:", out2)
+        self.assertIn("genes/bin1.gff", out2)
+        self.assertIn("genes/bin2.gff", out2)
+        recorded2 = manifest.output_records(cfg2, cfg2["genomes"], True)
+        self.assertEqual({str(self.dir / "out2" / name) for name in recorded2}, self.all_inputs(out2))
+
+        # Protein FASTA with add_genome_plot fails in workflow.
+        config_path = self.dir / "config_bad_plot.json"
+        config_path.write_text(json.dumps({
+            "database_dir": str(self.db), "protein_fasta": str(self.fasta),
+            "output_dir": str(self.dir / "out_bad"), "databases": ["kofam"], "add_genome_plot": True,
+        }))
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))
+        result = subprocess.run(
+            ["snakemake", "-n", "-s", str(WORKFLOWS / "annotate.smk"), "--cores", "1",
+             "--configfile", str(config_path), "--directory", str(self.dir)],
+            capture_output=True, text=True, env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires genome_fasta", result.stdout + result.stderr)
 
     def test_specialisations_require_dbcan(self):
         config_path = self.dir / "config.json"

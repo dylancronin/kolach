@@ -13,6 +13,9 @@
   --bar-bg: #e3e6ea; --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --cat1: #2a78d6; --cat2: #eb6834; --cat3: #1baf7a; --cat4: #eda100; --cat5: #e87ba4; --cat6: #008300; --cat7: #6250d6; --cat8: #e34948;
   --contig1: #9aa3ad; --contig2: #c5cbd2; --density: #8a939d; --gc-hi: #5d6773; --gc-lo: #b4bcc5; --gc-mid: #d9dde3;
+  --enr-hi: #7a0177; --enr-hi-text: #ffffff; --enr-mid: #dd3497; --enr-mid-text: #ffffff; --enr-lo: #fbb4b9; --enr-lo-text: #1d232b;
+  --lv-unanimous: #1b9e77; --lv-majority: #41ab5d; --lv-single_tool: #2a78d6; --lv-single_tool_with_candidate: #6baed6;
+  --lv-dual_candidate: #9e9ac8; --lv-conflict: #e34948; --lv-conflict_priority: #e6862a; --lv-unannotated: #b4bcc5;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -22,6 +25,9 @@
     --map-fill: #1f2a3a; --map-stroke: #5b7299; --highlight: #ff5fd0; --chip: #2a3039; --group: #181d23; --bar-bg: #2a3039;
     --cat1: #3987e5; --cat2: #d95926; --cat3: #199e70; --cat4: #c98500; --cat5: #d55181; --cat6: #0ca30c; --cat7: #9085e9; --cat8: #e66767;
     --contig1: #6b7480; --contig2: #4a525d; --density: #7d8792; --gc-hi: #b0b9c4; --gc-lo: #5a636e; --gc-mid: #383835;
+    --enr-hi: #c51b8a; --enr-hi-text: #ffffff; --enr-mid: #f768a1; --enr-mid-text: #14181d; --enr-lo: #6e334d; --enr-lo-text: #e6e9ed;
+    --lv-unanimous: #2bb38a; --lv-majority: #52c472; --lv-single_tool: #4a90e2; --lv-single_tool_with_candidate: #7fb0ff;
+    --lv-dual_candidate: #b39ddb; --lv-conflict: #e66767; --lv-conflict_priority: #f0a04b; --lv-unannotated: #5a636e;
   }
 }
 :root[data-theme="dark"] {
@@ -31,6 +37,9 @@
   --map-fill: #1f2a3a; --map-stroke: #5b7299; --highlight: #ff5fd0; --chip: #2a3039; --group: #181d23; --bar-bg: #2a3039;
   --cat1: #3987e5; --cat2: #d95926; --cat3: #199e70; --cat4: #c98500; --cat5: #d55181; --cat6: #0ca30c; --cat7: #9085e9; --cat8: #e66767;
   --contig1: #6b7480; --contig2: #4a525d; --density: #7d8792; --gc-hi: #b0b9c4; --gc-lo: #5a636e; --gc-mid: #383835;
+  --enr-hi: #c51b8a; --enr-hi-text: #ffffff; --enr-mid: #f768a1; --enr-mid-text: #14181d; --enr-lo: #6e334d; --enr-lo-text: #e6e9ed;
+  --lv-unanimous: #2bb38a; --lv-majority: #52c472; --lv-single_tool: #4a90e2; --lv-single_tool_with_candidate: #7fb0ff;
+  --lv-dual_candidate: #b39ddb; --lv-conflict: #e66767; --lv-conflict_priority: #f0a04b; --lv-unannotated: #5a636e;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -50,6 +59,32 @@ header .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
 .sw.alternative { background: var(--alternative); border-color: var(--alternative); }
 .sw.absent { background: var(--absent); }
 .sw.weak { background: var(--absent); border: 1.5px dashed var(--weak-stroke); }
+.sw.enr-hi { background: var(--enr-hi); border-color: var(--enr-hi); }
+.sw.enr-mid { background: var(--enr-mid); border-color: var(--enr-mid); }
+.sw.enr-lo { background: var(--enr-lo); border-color: var(--enr-lo); }
+#genomeMeta { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.mx-wrap { max-height: 74vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.mx-tbl { border-collapse: separate; border-spacing: 0; width: auto; font-size: 12px; }
+.mx-tbl th, .mx-tbl td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 0; }
+.mx-tbl thead th { position: sticky; top: 0; z-index: 3; background: var(--panel); vertical-align: bottom; cursor: default; }
+.mx-tbl th.mx-lbl, .mx-tbl td.mx-lbl { position: sticky; left: 0; z-index: 2; background: var(--bg); padding: 3px 8px; min-width: 220px; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mx-tbl thead th.mx-lbl { z-index: 4; background: var(--panel); }
+.mx-gth { width: 28px; min-width: 28px; max-width: 28px; padding: 6px 2px 4px !important; text-align: center; }
+.mx-gth .mx-rot { writing-mode: vertical-rl; transform: rotate(180deg); max-height: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 1.2; margin: 0 auto; }
+.mx-grp { font-size: 10px; padding: 2px 4px !important; text-align: center; background: var(--chip); color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
+.mx-cell { width: 28px; min-width: 28px; height: 22px; text-align: center; vertical-align: middle; cursor: pointer; position: relative; }
+.mx-cell:hover { outline: 2px solid var(--highlight); outline-offset: -2px; z-index: 1; }
+.mx-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accepted-text); opacity: 0.9; vertical-align: middle; }
+#mxTip { position: fixed; max-width: 320px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; pointer-events: none; z-index: 20; box-shadow: 0 3px 10px rgba(0,0,0,.22); }
+.diag-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.diag-num { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.sbar { display: flex; height: 12px; width: 100%; background: var(--bar-bg); border-radius: 4px; overflow: hidden; margin: 6px 0; }
+.sbar span { display: block; height: 100%; }
+.diag-sec { margin: 16px 0; }
+.diag-sec h3 { margin: 0 0 8px; font-size: 15px; }
+.chip.enr-hi { background: var(--enr-hi); color: var(--enr-hi-text); }
+.chip.enr-mid { background: var(--enr-mid); color: var(--enr-mid-text); }
+.chip.enr-lo { background: var(--enr-lo); color: var(--enr-lo-text); }
 main { height: calc(100% - 54px); }
 #index { padding: 12px 16px 40px; max-width: 1400px; margin: 0 auto; }
 .itabs { display: flex; gap: 6px; margin-bottom: 10px; }
@@ -128,29 +163,34 @@ body.bare #mapview.open { grid-template-columns: 1fr; grid-template-rows: minmax
 <header>
   <h1 id="pageTitle">kolach pathways</h1>
   <label class="hint" id="genomeWrap">Genome <select id="genome"></select></label>
+  <span id="genomeMeta" class="hint" hidden></span>
   <div class="legend" id="legendBar" aria-label="Legend">
-    <span><span class="sw accepted"></span><span id="lgA">accepted KO</span></span>
-    <span id="lgXw"><span class="sw alternative"></span>alternative KO only</span>
-    <span><span class="sw absent"></span><span id="lgN">not called</span></span>
-    <span><span class="sw weak"></span><span id="lgW">not called, below-threshold evidence</span></span>
+    <span><span class="sw accepted" id="lgAs"></span><span id="lgA">accepted KO</span></span>
+    <span id="lgXw"><span class="sw alternative" id="lgXs"></span><span id="lgX">alternative KO only</span></span>
+    <span><span class="sw absent" id="lgNs"></span><span id="lgN">not called</span></span>
+    <span id="lgWw"><span class="sw weak" id="lgWs"></span><span id="lgW">not called, below-threshold evidence</span></span>
   </div>
   <button id="theme" title="Toggle light/dark">◐</button>
   <span class="meta" id="meta"></span>
 </header>
 <main>
   <section id="index">
-    <div class="itabs"><button data-itab="maps" class="active">KEGG maps</button><button data-itab="modules">KEGG modules</button><button data-itab="pathways">EMERGE pathways</button><button data-itab="cazy" id="czTab">dbCAN CAZymes</button><button id="plotTab" title="Circular plot of the genome's contigs with its EMERGE functions">Genome plot</button></div>
+    <div class="itabs"><button data-itab="maps" class="active">KEGG maps</button><button data-itab="modules">KEGG modules</button><button data-itab="pathways">EMERGE pathways</button><button data-itab="cazy" id="czTab">dbCAN CAZymes</button><button data-itab="matrix" id="matrixTab">Matrix</button><button data-itab="diagnostics" id="diagTab">Diagnostics</button><button id="plotTab" title="Circular plot of the genome's contigs with its EMERGE functions">Genome plot</button></div>
     <div id="czBar" hidden></div>
     <div id="spLabels" hidden></div>
-    <div class="filters">
-      <input type="search" id="search" placeholder="Search maps, KOs, genes, modules, compounds…" aria-label="Search">
-      <label>Class <select id="cat"><option value="">All</option></select></label>
-      <label><input type="checkbox" id="onlyHits" checked> <span id="onlyHitsLabel">Only maps with calls</span></label>
-      <label><input type="checkbox" id="onlyModules"> <span id="onlyModulesLabel">With a complete module</span></label>
-      <label id="minCovWrap"><span id="minCovLabel">Min. coverage</span> <input type="number" id="minCov" min="0" max="100" step="5" value="0" style="width:64px">%</label>
+    <div id="stdIndex">
+      <div class="filters">
+        <input type="search" id="search" placeholder="Search maps, KOs, genes, modules, compounds…" aria-label="Search">
+        <label>Class <select id="cat"><option value="">All</option></select></label>
+        <label><input type="checkbox" id="onlyHits" checked> <span id="onlyHitsLabel">Only maps with calls</span></label>
+        <label><input type="checkbox" id="onlyModules"> <span id="onlyModulesLabel">With a complete module</span></label>
+        <label id="minCovWrap"><span id="minCovLabel">Min. coverage</span> <input type="number" id="minCov" min="0" max="100" step="5" value="0" style="width:64px">%</label>
+      </div>
+      <p class="hint" id="count"></p>
+      <div class="tbl-wrap"><table id="indexTable"><thead></thead><tbody></tbody></table></div>
     </div>
-    <p class="hint" id="count"></p>
-    <div class="tbl-wrap"><table id="indexTable"><thead></thead><tbody></tbody></table></div>
+    <div id="matrixPanel" hidden></div>
+    <div id="diagPanel" hidden></div>
     <details style="margin-top:18px"><summary>How colours and completeness are decided</summary><div id="rules" class="hint" style="max-width:820px"></div></details>
   </section>
   <section id="mapview">
@@ -161,6 +201,7 @@ body.bare #mapview.open { grid-template-columns: 1fr; grid-template-rows: minmax
       <span class="grow"></span>
       <input type="search" id="mapSearch" placeholder="Find KO, gene, compound…" aria-label="Find on map" style="width:200px">
       <label class="hint" id="layoutWrap">Layout <select id="layout"><option value="tidy">Untangled</option><option value="kegg">KEGG positions</option></select></label>
+      <label class="hint" id="colorModeWrap" hidden>Colour <select id="colorMode"><option value="calls">Genome calls</option><option value="enrichment">Enrichment (q / score)</option></select></label>
       <label class="hint" id="labelsWrap">Box labels <select id="labels"><option value="auto">KEGG style</option><option value="symbol">Gene symbol</option><option value="ko">KO</option><option value="ec">EC</option></select></label>
       <label class="hint" id="namesWrap"><input type="checkbox" id="showNames" checked> Compound names</label>
       <span id="plotWrap" class="hint" hidden><label><input type="checkbox" id="plotCalled" checked> Called pathways only</label>
@@ -181,6 +222,7 @@ body.bare #mapview.open { grid-template-columns: 1fr; grid-template-rows: minmax
     </aside>
   </section>
 </main>
+<div id="mxTip" hidden></div>
 <script>/*__DAGRE__*/</script>
 <script id="kolach-data" type="application/json">__KOLACH_REPORT_JSON__</script>
 <script>
@@ -204,6 +246,12 @@ let current = null, view = null, selected = null, currentModule = null, currentP
 // Pathway diagrams colour tokens by the features the pathway was scored on; null elsewhere.
 let tokenStatus = null;
 const SP = DATA.pathways || { source: null, order: [], rules: {}, calls: {}, labels: {}, markers: {}, gm: [], gm_fields: [] };
+const META = DATA.metadata || null;
+const CMP = DATA.compare || null;
+const HAS_KO_CMP = !!(CMP && CMP.ko && Object.keys(CMP.ko).length);
+const HAS_KO_Q = HAS_KO_CMP && Object.values(CMP.ko).some((r) => r.q != null);
+const DIAG = DATA.diagnostics || null;
+let inAudit = false;
 const layoutCache = new Map();
 
 // ---------------- theme / meta ----------------
@@ -220,8 +268,20 @@ $("meta").title = `Input: ${DATA.meta.input_dir}\nMaps: ${DATA.meta.maps_source}
 const gsel = $("genome");
 genomes.forEach((g) => gsel.add(new Option(g, g)));
 if (genomes.length < 2) $("genomeWrap").hidden = true;
+function metaRecord(g) { return META && META.genomes && own(META.genomes, g) ? META.genomes[g] : null; }
+function renderGenomeMeta() {
+  const elMeta = $("genomeMeta");
+  const rec = metaRecord(genome);
+  if (!META || !META.columns || !META.columns.length || !rec) { elMeta.hidden = true; elMeta.innerHTML = ""; return; }
+  const pairs = META.columns.map((c) => [c, rec[c]]).filter(([, v]) => v != null && v !== "" && v !== "-");
+  if (!pairs.length) { elMeta.hidden = true; elMeta.innerHTML = ""; return; }
+  elMeta.hidden = false;
+  const shown = pairs.slice(0, 4);
+  elMeta.innerHTML = shown.map(([c, v]) => `<span class="chip" title="${esc(c)}: ${esc(v)}">${esc(c)}: <b>${esc(v)}</b></span>`).join("") +
+    (pairs.length > 4 ? `<span class="chip" title="${pairs.slice(4).map(([c, v]) => esc(c + ": " + v)).join("\n")}">+${pairs.length - 4} more</span>` : "");
+}
 // Write the choice into the URL first: route() takes the genome from it.
-gsel.onchange = () => { genome = gsel.value; setHash({ g: genome }, true); route(true); };
+gsel.onchange = () => { genome = gsel.value; renderGenomeMeta(); setHash({ g: genome }, true); route(true); };
 
 // ---------------- genome calls ----------------
 const callCache = new Map();
@@ -332,6 +392,11 @@ function fullLabel(n, metabolic) { return labelParts(n, $("labels").value, metab
 function setIndexTab(tab) {
   indexTab = tab;
   document.querySelectorAll(".itabs button").forEach((b) => b.classList.toggle("active", b.dataset.itab === tab));
+  const special = tab === "matrix" || tab === "diagnostics";
+  $("stdIndex").hidden = special;
+  $("matrixPanel").hidden = tab !== "matrix";
+  $("diagPanel").hidden = tab !== "diagnostics";
+  if (special) { $("czBar").hidden = true; $("spLabels").hidden = true; return; }
   const maps = tab === "maps", paths = tab === "pathways", cz = tab === "cazy";
   $("onlyHitsLabel").textContent = maps ? "Only maps with calls" : paths ? "Only pathways with features" : cz ? (czMode === "subs" ? "Only substrates with a rule family present" : "Only families in this genome") : "Only modules with calls";
   $("onlyModulesLabel").textContent = maps ? "With a complete module" : paths ? "Called only" : cz ? (czMode === "subs" ? "Called only" : "Used by a substrate rule") : "Complete only";
@@ -347,6 +412,8 @@ function setIndexTab(tab) {
 }
 document.querySelectorAll(".itabs button[data-itab]").forEach((b) => b.onclick = () => { setIndexTab(b.dataset.itab); setHash({ view: b.dataset.itab === "maps" ? null : b.dataset.itab }, true); renderIndex(); });
 if (!DATA.cazy) $("czTab").hidden = true;
+if (genomes.length < 2) $("matrixTab").hidden = true;
+if (!DIAG) $("diagTab").hidden = true;
 $("czBar").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-czm]"); if (!b) return;
   czMode = b.dataset.czm; sortState.cazy = { key: czMode === "subs" ? "status" : "genes", dir: -1 };
@@ -471,12 +538,19 @@ const CZ_CLASSES = { GH: "Glycoside hydrolases", GT: "Glycosyltransferases", PL:
 let czMode = "subs", currentCz = null;
 const czSigs = new Set(CZ ? CZ.sig : []);
 function czName(id) { return pretty(String(id).replace(/^CAZy_other-/, "").replace(/^CAZy-/, "").replace(/^N(?=[A-Z][a-z])/, "N-").replace(/([a-z])([A-Z])/g, (m, a, b) => `${a} ${b.toLowerCase()}`)); }
-// The header legend: KO colours, or family;EC pair colours in the dbCAN views.
-function setLegend(cz) {
-  $("lgA").textContent = cz ? "family;EC pair found" : "accepted KO";
+// The header legend: KO colours, family;EC pair colours in dbCAN views, or enrichment scale.
+function setLegend(mode) {
+  const enr = mode === "enrichment", cz = mode === true || mode === "cazy";
+  const statLbl = HAS_KO_Q ? "q" : "p (q=NA)";
+  $("lgAs").className = enr ? "sw enr-hi" : "sw accepted";
+  $("lgXs").className = enr ? "sw enr-mid" : "sw alternative";
+  $("lgNs").className = enr ? "sw enr-lo" : "sw absent";
+  $("lgWs").className = enr ? "sw absent" : "sw weak";
+  $("lgA").textContent = enr ? `enriched (${statLbl} ≤ 0.01)` : cz ? "family;EC pair found" : "accepted KO";
   $("lgXw").hidden = cz;
-  $("lgN").textContent = cz ? "not found" : "not called";
-  $("lgW").textContent = cz ? "family found with another EC" : "not called, below-threshold evidence";
+  $("lgX").textContent = enr ? `enriched (${statLbl} ≤ 0.05)` : "alternative KO only";
+  $("lgN").textContent = enr ? `moderate (${statLbl} ≤ 0.2)` : cz ? "not found" : "not called";
+  $("lgW").textContent = enr ? "not significant / untested" : cz ? "family found with another EC" : "not called, below-threshold evidence";
 }
 function czCall(id, g) { return own(own(CZ && CZ.calls, g), id) || null; }
 const czFamily = (token) => token.split("_")[0];
@@ -603,6 +677,8 @@ function sortRows(rows, key, dir, textKeys) {
   });
 }
 function renderIndex() {
+  if (indexTab === "matrix") { renderMatrix(); return; }
+  if (indexTab === "diagnostics") { renderDiagnostics(); return; }
   const q = $("search").value.trim().toLowerCase();
   const terms = q.split(/\s+/).filter(Boolean);
   const geneKos = q ? geneMatches(q) : new Set();
@@ -787,11 +863,64 @@ the rest are reported only. A family view shows which ECs a family is paired wit
 function fill(status) { return status === "accepted" ? "var(--accepted)" : status === "alternative" ? "var(--alternative)" : "var(--absent)"; }
 function textFill(status) { return status === "accepted" ? "var(--accepted-text)" : status === "alternative" ? "var(--alternative-text)" : "var(--text)"; }
 function boxStroke(status) { return status === "weak" ? "var(--weak-stroke)" : status === "absent" ? "var(--absent-stroke)" : "var(--text)"; }
+function isEnrichmentMode() { return HAS_KO_CMP && !inAudit && $("colorMode").value === "enrichment"; }
+function entryEnrichment(kos) {
+  if (!HAS_KO_CMP || !kos || !kos.length) return null;
+  let best = null;
+  for (const ko of kos) {
+    const rec = own(CMP.ko, ko);
+    if (!rec) continue;
+    if (!best) { best = { ko, ...rec }; continue; }
+    const bq = best.q, rq = rec.q;
+    if (rq != null && (bq == null || rq < bq || (rq === bq && (rec.s || 0) > (best.s || 0)))) best = { ko, ...rec };
+    else if (bq == null && rq == null && ((rec.s || 0) > (best.s || 0) || ((rec.s || 0) === (best.s || 0) && (rec.p ?? 1) < (best.p ?? 1)))) best = { ko, ...rec };
+  }
+  return best;
+}
+function enrichTier(rec) {
+  if (!rec) return "none";
+  const v = rec.q != null ? rec.q : rec.p;
+  if (v == null) return "ns";
+  return v <= 0.01 ? "hi" : v <= 0.05 ? "mid" : v <= 0.2 ? "lo" : "ns";
+}
+function enrichFill(tier) { return tier === "hi" ? "var(--enr-hi)" : tier === "mid" ? "var(--enr-mid)" : tier === "lo" ? "var(--enr-lo)" : "var(--absent)"; }
+function enrichText(tier) { return tier === "hi" ? "var(--enr-hi-text)" : tier === "mid" ? "var(--enr-mid-text)" : tier === "lo" ? "var(--enr-lo-text)" : "var(--text)"; }
+function enrichStroke(tier) { return tier === "hi" || tier === "mid" ? "var(--text)" : "var(--absent-stroke)"; }
+function fmtNum(v, digits) { if (v == null || Number.isNaN(v)) return "NA"; const n = +v; if (n !== 0 && Math.abs(n) < 1e-3) return n.toExponential(2); return n.toFixed(digits == null ? 3 : digits); }
+function enrichBlock(kind, id) {
+  const table = CMP && own(CMP, kind);
+  const rec = table && own(table, id);
+  if (!rec) return "";
+  const tier = enrichTier(rec);
+  const chipCls = tier === "hi" ? "enr-hi" : tier === "mid" ? "enr-mid" : tier === "lo" ? "enr-lo" : "";
+  const groups = CMP.groups && CMP.groups.length ? CMP.groups : Object.keys(rec.f || {});
+  const sizes = CMP.group_sizes || {};
+  const fracs = groups.filter((g) => own(rec.f, g) != null).map((g) => {
+    const f = +rec.f[g];
+    const sz = own(sizes, g);
+    return `<div class="covrow" title="${esc(g)}${sz != null ? ` (n=${sz})` : ""}"><span>${esc(g)}${sz != null ? ` (${sz})` : ""}</span><span class="cov"><span style="width:${Math.min(100, 100 * f)}%"></span></span><span class="mid">${(100 * f).toFixed(0)}%</span></div>`;
+  }).join("");
+  return `<div style="margin:6px 0 8px;padding-top:4px;border-top:1px solid var(--line)">
+    <h4>Enrichment (kolach compare)</h4>
+    <div><span class="chip ${chipCls}">q = ${fmtNum(rec.q, 4)}</span> <span class="chip">p = ${fmtNum(rec.p, 4)}</span> <span class="chip">score = ${fmtNum(rec.s, 2)}</span></div>
+    <div class="hint" style="margin:3px 0">Associated groups: <b>${esc(rec.g || "none")}</b></div>
+    ${fracs}</div>`;
+}
 function koBox(parent, n, x, y, w, h, lines, size, status) {
   const g = el("g", { "data-i": n.i }, parent);
-  el("rect", { x, y, width: w, height: h, rx: 1.5, fill: fill(status), stroke: boxStroke(status), "stroke-width": status === "weak" ? 1.4 : 0.8, "stroke-dasharray": status === "weak" ? "3 2" : null }, g);
-  textBlock(g, lines, x + w / 2, y + h / 2, size, { fill: textFill(status) });
-  el("title", {}, g).textContent = (n.k || []).map((k) => `${k} ${koInfo(k).symbol} ${koInfo(k).name}`).join("\n");
+  const enrMode = isEnrichmentMode();
+  const rec = enrMode ? entryEnrichment(n.k) : null;
+  const tier = enrMode ? enrichTier(rec) : null;
+  const boxFill = enrMode ? enrichFill(tier) : fill(status);
+  const boxTxt = enrMode ? enrichText(tier) : textFill(status);
+  const stroke = enrMode ? enrichStroke(tier) : boxStroke(status);
+  const dash = enrMode ? null : (status === "weak" ? "3 2" : null);
+  const sw = enrMode ? (tier === "hi" || tier === "mid" ? 1.2 : 0.8) : (status === "weak" ? 1.4 : 0.8);
+  el("rect", { x, y, width: w, height: h, rx: 1.5, fill: boxFill, stroke, "stroke-width": sw, "stroke-dasharray": dash }, g);
+  textBlock(g, lines, x + w / 2, y + h / 2, size, { fill: boxTxt });
+  const baseTip = (n.k || []).map((k) => `${k} ${koInfo(k).symbol} ${koInfo(k).name}`).join("\n");
+  const enrTip = rec ? `\nEnrichment (${rec.ko}): q=${fmtNum(rec.q, 4)}${rec.q == null && rec.p != null ? " (p-value fallback)" : ""}, p=${fmtNum(rec.p, 4)}, score=${fmtNum(rec.s, 2)}, groups=${rec.g || "none"}` : "";
+  el("title", {}, g).textContent = baseTip + enrTip;
   g._node = n; g._status = status;
   return g;
 }
@@ -868,11 +997,16 @@ function drawKegg(m, root) {
   for (const n of m.nodes.slice().sort((a, b) => (order[a.t] ?? 0) - (order[b.t] ?? 0))) {
     if (n.c) {
       const status = entryStatus(n.k, genome);
+      const enrMode = isEnrichmentMode();
+      const rec = enrMode ? entryEnrichment(n.k) : null;
+      const tier = enrMode ? enrichTier(rec) : null;
       const g = el("g", { "data-i": n.i }, lines);
       const pts = []; for (let i = 0; i + 1 < n.c.length; i += 2) pts.push(n.c[i] + "," + n.c[i + 1]);
-      const called = status === "accepted" || status === "alternative";
-      el("path", { d: "M" + pts.join(" L"), fill: "none", stroke: called ? fill(status) : status === "weak" ? "var(--weak-stroke)" : "var(--absent-stroke)", "stroke-width": called ? (m.kind === "global" ? 3 : 4) : 1, "stroke-dasharray": status === "weak" ? "4 3" : null, "stroke-linecap": "round", opacity: called ? 1 : 0.6 }, g);
-      el("title", {}, g).textContent = (n.k || []).join(" ");
+      const called = enrMode ? (tier === "hi" || tier === "mid" || tier === "lo") : (status === "accepted" || status === "alternative");
+      const stroke = enrMode ? (called ? enrichFill(tier) : "var(--absent-stroke)")
+        : (called ? fill(status) : status === "weak" ? "var(--weak-stroke)" : "var(--absent-stroke)");
+      el("path", { d: "M" + pts.join(" L"), fill: "none", stroke, "stroke-width": called ? (m.kind === "global" ? 3 : 4) : 1, "stroke-dasharray": !enrMode && status === "weak" ? "4 3" : null, "stroke-linecap": "round", opacity: called ? 1 : 0.6 }, g);
+      el("title", {}, g).textContent = (n.k || []).join(" ") + (rec ? ` · q=${fmtNum(rec.q, 4)} score=${fmtNum(rec.s, 2)}` : "");
       g._node = n; g._status = status; view.nodeEls.push(g);
       continue;
     }
@@ -1224,6 +1358,11 @@ function redraw() {
 }
 $("labels").onchange = () => { setHash({ labels: $("labels").value === "auto" ? null : $("labels").value }, true); redraw(); };
 $("layout").onchange = () => { setHash({ layout: $("layout").value === "tidy" ? null : $("layout").value }, true); redraw(); };
+$("colorMode").onchange = () => {
+  setHash({ cm: $("colorMode").value === "calls" ? null : $("colorMode").value }, true);
+  if (current) setLegend(isEnrichmentMode() ? "enrichment" : false);
+  redraw();
+};
 
 function setViewBox() { svg.setAttribute("viewBox", view.vb.join(" ")); }
 function fitView() {
@@ -1332,6 +1471,7 @@ function entryCard(kos) {
     const info = koInfo(ko), st = koStatus(ko, genome), genes = genesFor(ko, genome);
     return `<div class="card"><h3><a href="https://www.kegg.jp/entry/${ko}" target="_blank" rel="noopener">${ko}</a> <span class="chip ${st}">${st === "weak" ? "not called (weak evidence)" : st === "absent" ? "not called" : st}</span></h3>
       <div>${esc(info.symbol)}${info.symbol ? "; " : ""}${esc(info.name)}${info.ec ? ` <span class="mid">[EC:${esc(info.ec)}]</span>` : ""}</div>
+      ${enrichBlock("ko", ko)}
       ${genes.length ? `<h4>Genes in ${esc(genome)} (${genes.length})</h4>` + genes.map((g) => geneBlock(g, ko)).join("") : `<div class="empty">No gene in ${esc(genome)} has evidence for this KO.</div>`}
       ${genomes.length > 1 ? `<h4>Other genomes</h4><div>${genomes.filter((g) => g !== genome).map((g) => `<span class="chip ${koStatus(ko, g)}">${esc(g)}</span>`).join("")}</div>` : ""}
       ${pathwaysOf(ko).length ? `<h4>EMERGE pathways</h4>${pathwaysOf(ko).map((id) => `<div><button class="linkbtn" data-sp="${esc(id)}">${esc(spName(id))}</button> ${spChip(spState(id, genome))}</div>`).join("")}` : ""}
@@ -1353,6 +1493,7 @@ function moduleCard(id, withOpen) {
     <div>${esc(d.name || "")}</div>
     ${withOpen ? `<button class="linkbtn" data-open="${esc(id)}">Open module diagram</button>` : ""}
     ${r ? covRow("Reactions", r[ix.reaction_coverage], TH.reaction_threshold) + covRow("KOs", r[ix.ko_coverage], TH.ko_threshold) + covRow("Strict steps", r[ix.strict_step_completeness], null) + `<div class="hint">${esc(r[ix.steps_needed])} steps</div>` : ""}
+    ${enrichBlock("module", id)}
     <details${withOpen ? "" : " open"}><summary>Definition and features</summary>
       ${d.def ? `<div class="def">${definitionHtml(d.def)}</div>` : ""}
       ${r ? `<h4>Supporting</h4><div class="mid">${esc(r[ix.supporting_features] || "–")}</div><h4>Missing</h4><div class="mid">${esc(r[ix.missing_features] || "–")}</div>` : ""}
@@ -1426,13 +1567,15 @@ $("mapSearch").addEventListener("input", () => {
 });
 $("back").onclick = () => go(PLOT_MODE ? { plot: 1 } : currentPlot ? { view: "pathways" } : currentCz ? { view: "cazy", czm: currentCz.kind === "fam" ? "fams" : null } : { view: currentModule ? "modules" : currentPathway ? "pathways" : null });
 
-function showView() { $("index").style.display = "none"; $("mapview").classList.add("open"); setLegend(false); currentPlot = false; $("plotWrap").hidden = true; $("legendBar").style.display = ""; $("plotTip").hidden = true; }
+function showView() { $("index").style.display = "none"; $("mapview").classList.add("open"); setLegend(false); currentPlot = false; $("plotWrap").hidden = true; $("colorModeWrap").hidden = true; $("legendBar").style.display = ""; $("plotTip").hidden = true; $("mxTip").hidden = true; }
 function openMap(id, entry) {
   const m = mapById.get(id);
   if (!m) { go({}); return; }
   current = m; currentModule = null; currentPathway = null; currentCz = null; tokenStatus = null; view = { vb: null, nodeEls: [] };
   $("labelsWrap").hidden = false;
   showView();
+  $("colorModeWrap").hidden = !HAS_KO_CMP;
+  if (isEnrichmentMode()) setLegend("enrichment");
   $("mapTitle").textContent = m.name;
   const [acc, alt, tot] = m.stats[genome] || [0, 0, 0];
   $("mapStats").textContent = `${m.id} · ${acc} accepted, ${alt} alternative-only of ${tot} KO boxes`;
@@ -1452,7 +1595,12 @@ function openMap(id, entry) {
   }
   renderModules(); renderKoList(m.kos);
   if (entry != null && m.nodes && m.nodes.some((n) => n.i === +entry)) select(+entry);
-  else { selected = null; showTab("details"); $("tab-details").innerHTML = `<p class="hint">Click a KO box to see its genes, scores and thresholds. Click a pale-blue map link to open that map.</p>`; }
+  else {
+    selected = null; showTab("details");
+    const pathEnr = enrichBlock("pathway", m.id);
+    $("tab-details").innerHTML = (pathEnr ? `<div class="card"><h3>${esc(m.name)}</h3><div class="mid">${esc(m.id)}</div>${pathEnr}</div>` : "") +
+      `<p class="hint">Click a KO box to see its genes, scores and thresholds. Click a pale-blue map link to open that map.</p>`;
+  }
   window.scrollTo(0, 0);
 }
 
@@ -1880,7 +2028,8 @@ function openPathway(id, keep) {
       ${r.sig ? `<div style="margin-top:6px">Signature${r.sign ? ` (${esc(r.sign)})` : ""}: ${c ? (c.sg ? "present ✓" : "missing ✗") : "–"}</div><div class="def">${ruleHtml(r.sig, id)}</div>` : ""}
       ${c && c.as ? `<div class="hint">Assessment: ${esc(c.as.replace(/_/g, " "))}</div>` : ""}
       ${c && !c.ok ? `<p class="hint"><b>Re-scoring these rules on the same features gives a different call</b>; the run was probably made with an earlier kolach version. The run's call and coverages are shown; route coverages below are re-scored.</p>` : ""}
-      ${SP.source === "accepted" ? `<p class="hint">Scored by the report from accepted KOs only (no GraftM refinements).</p>` : ""}</div>
+      ${SP.source === "accepted" ? `<p class="hint">Scored by the report from accepted KOs only (no GraftM refinements).</p>` : ""}
+      ${enrichBlock("specialisation", id)}</div>
     ${c ? `<div class="card"><h4>Routes</h4><table class="ev"><thead><tr><th>Route</th><th class="num">Reactions</th><th class="num">KOs</th><th></th></tr></thead><tbody>${r.rt.map((rt, i) => {
       const rs = c.rs[i] || [0, 0, false];
       return `<tr data-route="${i}" style="cursor:pointer${rt.join("+") === c.rt ? ";font-weight:650" : ""}"><td>${rt.map(esc).join("+<wbr>")}</td><td class="num">${pct(rs[0])}</td><td class="num">${pct(rs[1])}</td><td>${rs[2] ? '<span class="chip called">passes</span>' : ""}</td></tr>`;
@@ -2208,7 +2357,11 @@ function openPlot(keep) {
   $("mapStats").textContent = `${n} contig${n > 1 ? "s" : ""} · ${fmtBp(total)} · ${genes.size} genes in ${present.length} categor${present.length === 1 ? "y" : "ies"}${L.unplaced ? ` · ${L.unplaced} annotated genes without a position` : ""}${L.clipped ? ` · ${L.clipped} genes ran past their contig's end (GFF and contigs differ?)` : ""}`;
   // Side panel: per-category table (the plot's table view), selection, gene list.
   setTabs([["summary", "Genome"], ["details", "Selection"], ["kolist", "Genes"]]);
+  const metaRec = metaRecord(genome);
+  const metaHtml = META && META.columns && META.columns.length && metaRec
+    ? `<h4>Metadata</h4><table class="ev"><tbody>${META.columns.map((c) => `<tr><td class="hint">${esc(c)}</td><td>${esc(metaRec[c])}</td></tr>`).join("")}</tbody></table>` : "";
   $("tab-summary").innerHTML = `<div class="card"><h3>${esc(genome)}</h3>
+    ${metaHtml}
     <table class="ev"><thead><tr><th>Category</th><th class="num">Genes</th><th class="num">Clusters</th></tr></thead><tbody>${present.map((cat) =>
       `<tr><td><span class="sw" style="background:${catColor(cat)};border-color:${catColor(cat)}"></span>${esc(cat)}</td><td class="num">${counts.get(cat)}</td><td class="num">${clusters.filter((c) => c.cat === cat).length}</td></tr>`).join("")}</tbody></table>
     ${genes.size ? "" : `<p class="hint">No gene of ${plotOpts.called ? "a called EMERGE pathway" : "an EMERGE pathway"}${CZ && plotOpts.cazy ? " or a called polymer CAZy substrate" : ""} has a position in this genome.</p>`}
@@ -2463,6 +2616,7 @@ function openFamily(fam, keep) {
       ${czFamilies().has(fam) && czFamilies().get(fam).subs.size ? `<div class="hint">subfamilies called in this run: ${esc([...czFamilies().get(fam).subs].sort().join(", "))}</div>` : ""}
       ${st.dsub.length ? `<div class="hint">dbCAN-sub substrates: ${esc(st.dsub.join(", "))}</div>` : ""}
       <h4>Substrate rules using ${esc(fam)}</h4>${st.rsub.length ? st.rsub.map((id) => `<div><button class="linkbtn" data-cz="${esc(id)}">${esc(czName(id))}</button> ${czChip((czCall(id, genome) || [])[0])}</div>`).join("") : `<div class="hint">None: ${esc(fam)} does not decide any CAZy substrate call.</div>`}
+      ${enrichBlock("cazy", fam)}
       <p class="hint">Left to right: the family, the ECs it is paired with (green when a gene in ${esc(genome)} has that family;EC pair), and the substrates whose rules list the pair.</p></div>
     ${genomes.length > 1 ? `<div class="card"><h4>Genes in each genome</h4>${genomes.map((g) => `<div>${czFamRows(fam, g).length} · ${esc(g)}</div>`).join("")}</div>` : ""}`;
   czGeneList(rows);
@@ -2488,6 +2642,341 @@ function selectModuleKo(ko, quiet) {
   setHash({ ko }, true);
 }
 
+// ---------------- cross-genome matrix / heatmap ----------------
+const DEFAULT_MX_KIND = DATA.meta.has_modules ? "modules" : "pathways";
+const mxState = { kind: DEFAULT_MX_KIND, groupBy: "", sortRows: "prev", onlyCalled: true, q: "", metric: "cov" };
+const GROUP_PALETTE = ["var(--cat1)", "var(--cat2)", "var(--cat3)", "var(--cat4)", "var(--cat5)", "var(--cat6)", "var(--cat7)", "var(--cat8)"];
+function mxGenomeGroup(g, by) {
+  if (!by || by === "name") return "";
+  if (by.startsWith("meta:")) {
+    const col = by.slice(5);
+    const rec = metaRecord(g);
+    const v = rec && own(rec, col);
+    return v && v !== "-" ? String(v) : "(missing)";
+  }
+  const lab = own(SP.labels, g);
+  const v = lab && own(lab, by);
+  return v ? pretty(v) : "(none)";
+}
+function mxCellColor(val, called, metric) {
+  if (metric === "called") return called ? "var(--accepted)" : "var(--absent)";
+  if (val <= 0) return "var(--absent)";
+  const alpha = (0.18 + 0.82 * Math.min(1, Math.max(0, val))).toFixed(2);
+  return `rgba(27, 158, 119, ${alpha})`;
+}
+function mxOrderedGenomes() {
+  const by = mxState.groupBy;
+  const list = genomes.slice();
+  if (by === "name") list.sort((a, b) => a.localeCompare(b));
+  else if (by) list.sort((a, b) => mxGenomeGroup(a, by).localeCompare(mxGenomeGroup(b, by)) || a.localeCompare(b));
+  return list;
+}
+function mxRows(ordered) {
+  const kind = mxState.kind;
+  const q = mxState.q.trim().toLowerCase();
+  const ix = Object.fromEntries(MF.map((f, i) => [f, i]));
+  const rows = [];
+  if (kind === "modules") {
+    for (const [id, d] of Object.entries(DATA.modules)) {
+      const name = d.name || id, grp = moduleClass(d);
+      if (q && !(id.toLowerCase().includes(q) || name.toLowerCase().includes(q) || grp.toLowerCase().includes(q))) continue;
+      let nCalled = 0, sumCov = 0;
+      const cells = ordered.map((g) => {
+        const r = moduleRow(id, g);
+        const called = !!(r && r[0] === "True");
+        const kc = r ? (+r[ix.ko_coverage] || 0) : 0;
+        const rc = r ? (+r[ix.reaction_coverage] || 0) : 0;
+        if (called) nCalled++;
+        sumCov += kc;
+        return { g, called, val: kc, rc, kc, scored: !!r };
+      });
+      if (mxState.onlyCalled && nCalled === 0) continue;
+      rows.push({ id, name, grp, nCalled, sumCov, cells });
+    }
+  } else if (kind === "pathways") {
+    for (const id of SP.order) {
+      const r = SP.rules[id], name = spName(id), grp = pretty(r.grp);
+      if (q && !(id.toLowerCase().includes(q) || name.toLowerCase().includes(q) || grp.toLowerCase().includes(q))) continue;
+      let nCalled = 0, sumCov = 0;
+      const cells = ordered.map((g) => {
+        const c = spCall(id, g);
+        const called = !!(c && c.c);
+        const kc = c ? (+c.kc || 0) : 0;
+        const rc = c ? (+c.rc || 0) : 0;
+        if (called) nCalled++;
+        sumCov += kc;
+        return { g, called, val: kc, rc, kc, scored: !!c };
+      });
+      if (mxState.onlyCalled && nCalled === 0) continue;
+      rows.push({ id, name, grp, nCalled, sumCov, cells });
+    }
+  } else if (kind === "cazy" && CZ) {
+    for (const id of CZ.order) {
+      const s = CZ.subs[id], name = czName(id), grp = s.poly ? "Polymer" : "Other";
+      if (q && !(id.toLowerCase().includes(q) || name.toLowerCase().includes(q) || grp.toLowerCase().includes(q))) continue;
+      let nCalled = 0;
+      const cells = ordered.map((g) => {
+        const c = czCall(id, g);
+        const called = !!(c && c[0]);
+        if (called) nCalled++;
+        return { g, called, val: called ? 1 : 0, pairs: c ? c[1].length : 0, genes: c ? c[2].length : 0 };
+      });
+      if (mxState.onlyCalled && nCalled === 0) continue;
+      rows.push({ id, name, grp, nCalled, sumCov: nCalled, cells });
+    }
+  }
+  if (mxState.sortRows === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
+  else if (mxState.sortRows === "group") rows.sort((a, b) => a.grp.localeCompare(b.grp) || b.nCalled - a.nCalled || a.name.localeCompare(b.name));
+  else rows.sort((a, b) => b.nCalled - a.nCalled || b.sumCov - a.sumCov || a.name.localeCompare(b.name));
+  return rows;
+}
+let mxCellIndex = new Map();
+function renderMatrix() {
+  const panel = $("matrixPanel");
+  if (genomes.length < 2) { panel.innerHTML = `<p class="empty">Matrix view requires a multi-genome run.</p>`; return; }
+  if (mxState.kind === "cazy" && !CZ) mxState.kind = "modules";
+  const ordered = mxOrderedGenomes();
+  const rows = mxRows(ordered);
+  const hasLabels = Object.keys(SP.labels || {}).length > 0;
+  const groupOpts = [['', 'Run order'], ['name', 'Genome name (A–Z)']];
+  if (hasLabels) {
+    groupOpts.push(['specialisation', 'Primary guild'], ['nitrogen_specialisation', 'Nitrogen guild'], ['sulfur_specialisation', 'Sulfur guild']);
+  }
+  if (META && META.columns) META.columns.forEach((c) => groupOpts.push(['meta:' + c, 'Metadata: ' + c]));
+  const isGrouped = mxState.groupBy && mxState.groupBy !== "name";
+  const groupColors = new Map();
+  let groupSpans = [];
+  if (isGrouped) {
+    let ci = 0;
+    for (const g of ordered) {
+      const grp = mxGenomeGroup(g, mxState.groupBy);
+      if (!groupColors.has(grp)) groupColors.set(grp, GROUP_PALETTE[ci++ % GROUP_PALETTE.length]);
+      const last = groupSpans[groupSpans.length - 1];
+      if (last && last.grp === grp) last.n++; else groupSpans.push({ grp, n: 1, color: groupColors.get(grp) });
+    }
+  }
+  mxCellIndex = new Map();
+  const metric = mxState.kind === "cazy" ? "called" : mxState.metric;
+  const bodyHtml = rows.map((row) => {
+    const tds = row.cells.map((cell) => {
+      const key = `${row.id}\u0001${cell.g}`;
+      mxCellIndex.set(key, { row, cell });
+      const bg = mxCellColor(cell.val, cell.called, metric);
+      return `<td class="mx-cell" data-mxf="${esc(row.id)}" data-mxg="${esc(cell.g)}" style="background:${bg}">${cell.called && metric !== "called" ? '<span class="mx-dot"></span>' : ""}</td>`;
+    }).join("");
+    return `<tr><td class="mx-lbl" title="${esc(row.id)} · ${esc(row.name)} (${esc(row.grp)})"><b>${esc(row.name)}</b> <span class="mid">${esc(row.id)}</span></td>${tds}</tr>`;
+  }).join("");
+  panel.innerHTML = `
+    <div class="itabs" style="margin:4px 0 8px">
+      <button data-mxk="modules"${mxState.kind === "modules" ? ' class="active"' : ""}>KEGG modules</button>
+      <button data-mxk="pathways"${mxState.kind === "pathways" ? ' class="active"' : ""}>EMERGE pathways</button>
+      ${CZ ? `<button data-mxk="cazy"${mxState.kind === "cazy" ? ' class="active"' : ""}>CAZy substrates</button>` : ""}
+    </div>
+    <div class="filters">
+      <input type="search" id="mxSearch" value="${esc(mxState.q)}" placeholder="Filter features…" aria-label="Filter matrix features" style="width:240px">
+      <label>Group / sort genomes <select id="mxGroupBy">${groupOpts.map(([v, l]) => `<option value="${esc(v)}"${mxState.groupBy === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+      <label>Sort rows <select id="mxSortRows">
+        <option value="prev"${mxState.sortRows === "prev" ? " selected" : ""}>Prevalence</option>
+        <option value="name"${mxState.sortRows === "name" ? " selected" : ""}>Name (A–Z)</option>
+        <option value="group"${mxState.sortRows === "group" ? " selected" : ""}>Class / group</option>
+      </select></label>
+      ${mxState.kind !== "cazy" ? `<label>Cell colour <select id="mxMetric">
+        <option value="cov"${mxState.metric === "cov" ? " selected" : ""}>KO coverage + called dot</option>
+        <option value="called"${mxState.metric === "called" ? " selected" : ""}>Called (present / absent)</option>
+      </select></label>` : ""}
+      <label><input type="checkbox" id="mxOnlyCalled"${mxState.onlyCalled ? " checked" : ""}> Only features called in ≥1 genome</label>
+    </div>
+    <p class="hint">${rows.length} feature(s) × ${ordered.length} genomes. ${mxState.kind !== "cazy" && metric === "cov" ? "Shading shows KO coverage (0–100%); a dot marks a called feature. " : ""}Click any cell to open that genome's diagram.</p>
+    ${mxState.kind === "modules" && !DATA.meta.has_modules ? `<p class="hint">KEGG module completeness was not scored in this run (annotate with <code>--add-specialisations</code>). Switch to <b>EMERGE pathways</b>${CZ ? " or <b>CAZy substrates</b>" : ""} above.</p>` : ""}
+    ${rows.length ? `<div class="mx-wrap"><table class="mx-tbl"><thead>
+      ${isGrouped ? `<tr><th class="mx-lbl"></th>${groupSpans.map((s) => `<th class="mx-grp" colspan="${s.n}" style="border-top:3px solid ${s.color}" title="${esc(s.grp)}">${esc(s.grp)}</th>`).join("")}</tr>` : ""}
+      <tr><th class="mx-lbl">Feature</th>${ordered.map((g) => `<th class="mx-gth" title="${esc(g)}"${isGrouped ? ` style="border-top:2px solid ${groupColors.get(mxGenomeGroup(g, mxState.groupBy))}"` : ""}><div class="mx-rot">${esc(g)}</div></th>`).join("")}</tr>
+    </thead><tbody>${bodyHtml}</tbody></table></div>` : `<p class="empty">No features match the current filter.</p>`}`;
+}
+$("matrixPanel").addEventListener("click", (e) => {
+  const kb = e.target.closest("button[data-mxk]");
+  if (kb) { mxState.kind = kb.dataset.mxk; setHash({ mx: mxState.kind === DEFAULT_MX_KIND ? null : mxState.kind }, true); renderMatrix(); return; }
+  const td = e.target.closest("td.mx-cell");
+  if (!td) return;
+  const g = td.dataset.mxg, fid = td.dataset.mxf;
+  $("mxTip").hidden = true;
+  genome = g; gsel.value = g; renderGenomeMeta();
+  if (mxState.kind === "modules") go({ module: fid });
+  else if (mxState.kind === "pathways") go({ sp: fid });
+  else if (mxState.kind === "cazy") go({ cz: fid });
+});
+function refocus(id, pos) {
+  const input = $(id);
+  if (input) { input.focus(); if (pos != null) try { input.setSelectionRange(pos, pos); } catch (e) {} }
+}
+$("matrixPanel").addEventListener("input", (e) => {
+  if (e.target.id === "mxSearch") { const pos = e.target.selectionStart; mxState.q = e.target.value; renderMatrix(); refocus("mxSearch", pos); }
+});
+$("matrixPanel").addEventListener("change", (e) => {
+  if (e.target.id === "mxGroupBy") { mxState.groupBy = e.target.value; renderMatrix(); }
+  else if (e.target.id === "mxSortRows") { mxState.sortRows = e.target.value; renderMatrix(); }
+  else if (e.target.id === "mxMetric") { mxState.metric = e.target.value; renderMatrix(); }
+  else if (e.target.id === "mxOnlyCalled") { mxState.onlyCalled = e.target.checked; renderMatrix(); }
+});
+$("matrixPanel").addEventListener("mousemove", (e) => {
+  const tip = $("mxTip");
+  const td = e.target.closest && e.target.closest("td.mx-cell");
+  if (!td) { tip.hidden = true; return; }
+  const hit = mxCellIndex.get(`${td.dataset.mxf}\u0001${td.dataset.mxg}`);
+  if (!hit) { tip.hidden = true; return; }
+  const { row, cell } = hit;
+  const lab = own(SP.labels, cell.g);
+  const mrec = metaRecord(cell.g);
+  const metaLines = META && META.columns && mrec
+    ? META.columns.filter((c) => mrec[c] && mrec[c] !== "-").slice(0, 5).map((c) => `${esc(c)}: <b>${esc(mrec[c])}</b>`).join(" · ") : "";
+  const detail = mxState.kind === "cazy"
+    ? `Status: <b>${cell.called ? "called" : "not called"}</b> · ${cell.pairs} pair(s), ${cell.genes} gene(s)`
+    : `Status: <b>${cell.called ? "called" : cell.scored ? "not called" : "not scored"}</b> · KO cov ${(100 * cell.kc).toFixed(0)}%, Rx cov ${(100 * cell.rc).toFixed(0)}%`;
+  tip.innerHTML = `<div><b>${esc(cell.g)}</b>${lab && lab.specialisation ? ` · <span class="hint">${esc(pretty(lab.specialisation))}</span>` : ""}</div>
+    ${metaLines ? `<div class="hint">${metaLines}</div>` : ""}
+    <div style="margin-top:4px"><b>${esc(row.name)}</b> <span class="mid">${esc(row.id)}</span></div>
+    <div>${detail}</div>
+    <div class="hint" style="margin-top:2px">Click to open</div>`;
+  tip.hidden = false;
+  tip.style.left = Math.max(8, Math.min(e.clientX + 14, window.innerWidth - 330)) + "px";
+  tip.style.top = Math.max(8, Math.min(e.clientY + 14, window.innerHeight - 140)) + "px";
+});
+$("matrixPanel").addEventListener("mouseleave", () => { $("mxTip").hidden = true; });
+
+// ---------------- diagnostics / consensus tab ----------------
+const diagState = { scope: "all", level: "all", cGenome: "", q: "", limit: 200 };
+const LV_COLOR = {
+  unanimous: "var(--lv-unanimous)", majority: "var(--lv-majority)", single_tool: "var(--lv-single_tool)",
+  single_tool_with_candidate: "var(--lv-single_tool_with_candidate)", dual_candidate: "var(--lv-dual_candidate)",
+  conflict: "var(--lv-conflict)", conflict_priority: "var(--lv-conflict_priority)", unannotated: "var(--lv-unannotated)",
+};
+function diagAllLevels(levels) {
+  return [...DIAG.levels, ...Object.keys(levels || {}).filter((k) => !DIAG.levels.includes(k) && (own(levels, k) || 0) > 0)];
+}
+function diagStackBar(levels, total) {
+  if (!total) return `<div class="sbar"></div>`;
+  return `<div class="sbar">${diagAllLevels(levels).map((lv) => {
+    const n = own(levels, lv) || 0;
+    if (!n) return "";
+    return `<span style="width:${(100 * n / total).toFixed(2)}%;background:${LV_COLOR[lv] || "var(--muted)"}" title="${esc(lv)}: ${n} (${(100 * n / total).toFixed(1)}%)"></span>`;
+  }).join("")}</div>`;
+}
+function renderDiagnostics() {
+  const panel = $("diagPanel");
+  if (!DIAG) { panel.innerHTML = `<p class="empty">No diagnostics data in this report.</p>`; return; }
+  const multi = genomes.length > 1;
+  if (!multi || (diagState.scope !== "all" && !own(DIAG.per_genome, diagState.scope))) diagState.scope = multi ? "all" : genomes[0];
+  const stats = diagState.scope === "all" ? DIAG.overall : DIAG.per_genome[diagState.scope];
+  const pct = (n, d) => d ? (100 * n / d).toFixed(1) + "%" : "0.0%";
+  const nConf = (own(stats.levels, "conflict") || 0) + (own(stats.levels, "conflict_priority") || 0);
+  const nUnan = own(stats.levels, "unanimous") || 0;
+  const q = diagState.q.trim().toLowerCase();
+  const filteredConflicts = (DIAG.conflicts || []).filter((c) => {
+    if (diagState.level !== "all" && c.c !== diagState.level) return false;
+    const gname = DATA.genomes[c.g] || "";
+    if (diagState.cGenome && gname !== diagState.cGenome) return false;
+    if (q) {
+      const hay = [c.id, gname, c.a, ...(c.x || []), c.d, c.m, ...Object.entries(c.t || {}).flatMap(([m, hs]) => [m, ...hs.map((h) => h[0])])].join("\u0001").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const shownConflicts = filteredConflicts.slice(0, diagState.limit);
+  const fmtToolHits = (hits) => !hits || !hits.length ? '<span class="hint">–</span>' : hits.map((h) => {
+    const [ko, sc, ev, orig] = h;
+    return `<div><a href="https://www.kegg.jp/entry/${encodeURIComponent(ko)}" target="_blank" rel="noopener">${esc(ko)}</a>${sc != null ? ` <span class="mid">(${esc(sc)}${ev != null ? `, E=${esc(ev)}` : ""})</span>` : ""}${orig ? ` <span class="hint">${esc(orig)}</span>` : ""}</div>`;
+  }).join("");
+  panel.innerHTML = `
+    <div class="filters">
+      ${multi ? `<label>Scope <select id="diagScope"><option value="all"${diagState.scope === "all" ? " selected" : ""}>All genomes (${genomes.length})</option>${genomes.map((g) => `<option value="${esc(g)}"${diagState.scope === g ? " selected" : ""}>${esc(g)}</option>`).join("")}</select></label>` : ""}
+      <span class="hint">Summary of all annotated and unannotated genes in <code>kolach_annotations.tsv</code>${DATA.meta.has_evidence ? " and <code>kolach_evidence.tsv</code>" : ""}.</span>
+    </div>
+    <div class="diag-cards">
+      <div class="card"><div class="hint">Total genes</div><div class="diag-num">${stats.total.toLocaleString()}</div></div>
+      <div class="card"><div class="hint">Annotated (accepted KO)</div><div class="diag-num">${stats.annotated.toLocaleString()}</div><div class="hint">${pct(stats.annotated, stats.total)} of genes</div></div>
+      <div class="card"><div class="hint">Unanimous consensus</div><div class="diag-num">${nUnan.toLocaleString()}</div><div class="hint">${pct(nUnan, stats.total)} of genes</div></div>
+      <div class="card"><div class="hint">Conflict genes</div><div class="diag-num">${nConf.toLocaleString()}</div><div class="hint">${own(stats.levels, "conflict") || 0} conflict · ${own(stats.levels, "conflict_priority") || 0} priority</div></div>
+    </div>
+    <div class="diag-sec card">
+      <h3>Consensus-level distribution</h3>
+      ${diagStackBar(stats.levels, stats.total)}
+      <table class="ev"><thead><tr><th>Consensus level</th><th class="num">Genes</th><th class="num">% of total</th></tr></thead><tbody>
+        ${diagAllLevels(stats.levels).map((lv) => {
+          const n = own(stats.levels, lv) || 0;
+          return `<tr><td><span class="sw" style="background:${LV_COLOR[lv] || "var(--muted)"};border-color:${LV_COLOR[lv] || "var(--muted)"}"></span><code>${esc(lv)}</code></td><td class="num">${n.toLocaleString()}</td><td class="num">${pct(n, stats.total)}</td></tr>`;
+        }).join("")}
+      </tbody></table>
+    </div>
+    <div class="diag-sec card">
+      <h3>Pairwise tool agreement</h3>
+      <p class="hint">Genes with passing/rescued calls per tool: ${DIAG.tools.map((t) => `<b>${esc(t)}</b> ${(own(stats.tools, t) || 0).toLocaleString()}`).join(" · ")}.</p>
+      <table class="ev"><thead><tr><th>Tool pair</th><th class="num">Both called</th><th class="num">Agree</th><th class="num">Agreement %</th><th class="num">Disagree</th><th class="num">Tool A only</th><th class="num">Tool B only</th></tr></thead><tbody>
+        ${(stats.pairwise || []).map(([a, b, both, agree, disagree, onlyA, onlyB]) => {
+          const rate = both ? agree / both : 0;
+          return `<tr><td><b>${esc(a)}</b> vs <b>${esc(b)}</b></td><td class="num">${both.toLocaleString()}</td><td class="num">${agree.toLocaleString()}</td>
+            <td class="num">${both ? (100 * rate).toFixed(1) + "%" : "–"}<div class="bar" style="width:90px;margin-left:auto"><span class="a" style="width:${100 * rate}%"></span></div></td>
+            <td class="num">${disagree.toLocaleString()}</td><td class="num">${onlyA.toLocaleString()}</td><td class="num">${onlyB.toLocaleString()}</td></tr>`;
+        }).join("")}
+      </tbody></table>
+    </div>
+    ${multi ? `<div class="diag-sec card">
+      <h3>Per-genome annotation yield &amp; consensus</h3>
+      <div class="tbl-wrap"><table class="ev"><thead><tr><th>Genome</th><th class="num">Genes</th><th class="num">Annotated</th><th style="min-width:140px">Consensus</th><th class="num">Unanimous</th><th class="num">Majority</th><th class="num">Single</th><th class="num" title="single_tool_with_candidate + dual_candidate">Candidate</th><th class="num">Conflict</th><th class="num">Priority</th><th class="num">Unannotated</th></tr></thead><tbody>
+        ${genomes.map((g) => {
+          const gs = DIAG.per_genome[g];
+          const cand = (own(gs.levels, "single_tool_with_candidate") || 0) + (own(gs.levels, "dual_candidate") || 0);
+          return `<tr data-dg="${esc(g)}" style="cursor:pointer${diagState.scope === g ? ";font-weight:600" : ""}"><td>${esc(g)}</td><td class="num">${gs.total.toLocaleString()}</td><td class="num">${pct(gs.annotated, gs.total)}</td>
+            <td>${diagStackBar(gs.levels, gs.total)}</td>
+            <td class="num">${(own(gs.levels, "unanimous") || 0).toLocaleString()}</td>
+            <td class="num">${(own(gs.levels, "majority") || 0).toLocaleString()}</td>
+            <td class="num">${(own(gs.levels, "single_tool") || 0).toLocaleString()}</td>
+            <td class="num">${cand.toLocaleString()}</td>
+            <td class="num">${(own(gs.levels, "conflict") || 0).toLocaleString()}</td>
+            <td class="num">${(own(gs.levels, "conflict_priority") || 0).toLocaleString()}</td>
+            <td class="num">${(own(gs.levels, "unannotated") || 0).toLocaleString()}</td></tr>`;
+        }).join("")}
+      </tbody></table></div>
+    </div>` : ""}
+    <div class="diag-sec card">
+      <h3>Conflict genes (${filteredConflicts.length.toLocaleString()}${DIAG.conflicts_total > DIAG.conflicts.length ? ` shown of ${DIAG.conflicts_total.toLocaleString()} total` : ""})</h3>
+      <div class="filters">
+        <input type="search" id="diagSearch" value="${esc(diagState.q)}" placeholder="Search gene ID, KO, definition…" aria-label="Search conflict genes" style="width:240px">
+        ${multi ? `<label>Genome <select id="diagCGenome"><option value="">All</option>${genomes.map((g) => `<option value="${esc(g)}"${diagState.cGenome === g ? " selected" : ""}>${esc(g)}</option>`).join("")}</select></label>` : ""}
+        <label>Level <select id="diagLevel">
+          <option value="all"${diagState.level === "all" ? " selected" : ""}>All conflicts</option>
+          <option value="conflict"${diagState.level === "conflict" ? " selected" : ""}>conflict</option>
+          <option value="conflict_priority"${diagState.level === "conflict_priority" ? " selected" : ""}>conflict_priority</option>
+        </select></label>
+      </div>
+      ${shownConflicts.length ? `<div class="tbl-wrap"><table class="ev"><thead><tr><th>Gene</th>${multi ? "<th>Genome</th>" : ""}<th>Level</th><th>Accepted</th><th>Alternatives</th><th>KOfam</th><th>eggNOG</th><th>DeepKOALA</th></tr></thead><tbody>
+        ${shownConflicts.map((c) => `<tr>
+          <td><div class="mid">${esc(c.id)}</div>${c.d ? `<div class="hint">${esc(c.d)}</div>` : ""}</td>
+          ${multi ? `<td>${esc(DATA.genomes[c.g] || "")}</td>` : ""}
+          <td><span class="chip">${esc(c.c)}</span></td>
+          <td>${c.a ? `<a href="https://www.kegg.jp/entry/${encodeURIComponent(c.a)}" target="_blank" rel="noopener">${esc(c.a)}</a>` : "–"}</td>
+          <td class="mid">${(c.x || []).length ? c.x.map((k) => `<a href="https://www.kegg.jp/entry/${encodeURIComponent(k)}" target="_blank" rel="noopener">${esc(k)}</a>`).join(", ") : "–"}</td>
+          <td>${fmtToolHits(own(c.t, "kofam"))}</td>
+          <td>${fmtToolHits(own(c.t, "eggnog"))}</td>
+          <td>${fmtToolHits(own(c.t, "deepkoala"))}</td>
+        </tr>`).join("")}
+      </tbody></table></div>` : `<p class="empty">No conflict genes match the current filter.</p>`}
+      ${filteredConflicts.length > shownConflicts.length ? `<p><button id="diagMore">Show more (${filteredConflicts.length - shownConflicts.length} remaining)</button></p>` : ""}
+    </div>`;
+}
+$("diagPanel").addEventListener("change", (e) => {
+  if (e.target.id === "diagScope") { diagState.scope = e.target.value; renderDiagnostics(); }
+  else if (e.target.id === "diagCGenome") { diagState.cGenome = e.target.value; diagState.limit = 200; renderDiagnostics(); }
+  else if (e.target.id === "diagLevel") { diagState.level = e.target.value; diagState.limit = 200; renderDiagnostics(); }
+});
+$("diagPanel").addEventListener("input", (e) => {
+  if (e.target.id === "diagSearch") { const pos = e.target.selectionStart; diagState.q = e.target.value; diagState.limit = 200; renderDiagnostics(); refocus("diagSearch", pos); }
+});
+$("diagPanel").addEventListener("click", (e) => {
+  if (e.target.id === "diagMore") { diagState.limit += 200; renderDiagnostics(); return; }
+  const tr = e.target.closest("tr[data-dg]");
+  if (tr) { diagState.scope = tr.dataset.dg; renderDiagnostics(); }
+});
+
 // ---------------- routing ----------------
 function parseHash() { return Object.fromEntries(new URLSearchParams(location.hash.slice(1))); }
 function setHash(update, replace) {
@@ -2499,7 +2988,7 @@ function setHash(update, replace) {
 function go(params) {
   const keepView = {};
   const h = parseHash();
-  for (const k of ["labels", "layout"]) if (h[k]) keepView[k] = h[k];
+  for (const k of ["labels", "layout", "cm"]) if (h[k]) keepView[k] = h[k];
   // The genome plot's switches survive a trip to a pathway and back.
   if (params.plot) Object.assign(keepView, { pc: plotOpts.called ? null : "0", pz: plotOpts.cazy ? null : "0",
                                              pl: $("plotLabels").value === "24" ? null : $("plotLabels").value });
@@ -2509,24 +2998,29 @@ function go(params) {
 function audit() {
   // #audit=1: draw every embedded map at KEGG positions for the selected genome and record the
   // paint of each KO entry, so a validation can compare what the viewer draws with another tool's maps.
-  showView();
-  const out = { genome, maps: {} };
-  for (const m of DATA.maps) {
-    if (!m.nodes) continue;
-    current = m; view = { vb: null, nodeEls: [] };
-    drawMap(m, "kegg");
-    const entries = {};
-    for (const g of view.nodeEls) {
-      if (!g._node || !g._node.k) continue;
-      const shape = g.querySelector("rect, path");
-      const paint = shape.tagName === "path" ? shape.getAttribute("stroke") : shape.getAttribute("fill");
-      (entries[g._node.i] = entries[g._node.i] || []).push(paint);
+  inAudit = true;
+  try {
+    showView();
+    const out = { genome, maps: {} };
+    for (const m of DATA.maps) {
+      if (!m.nodes) continue;
+      current = m; view = { vb: null, nodeEls: [] };
+      drawMap(m, "kegg");
+      const entries = {};
+      for (const g of view.nodeEls) {
+        if (!g._node || !g._node.k) continue;
+        const shape = g.querySelector("rect, path");
+        const paint = shape.tagName === "path" ? shape.getAttribute("stroke") : shape.getAttribute("fill");
+        (entries[g._node.i] = entries[g._node.i] || []).push(paint);
+      }
+      out.maps[m.id] = entries;
     }
-    out.maps[m.id] = entries;
+    svg.innerHTML = "";
+    const pre = document.createElement("pre"); pre.id = "audit"; pre.textContent = JSON.stringify(out);
+    document.body.appendChild(pre);
+  } finally {
+    inAudit = false;
   }
-  svg.innerHTML = "";
-  const pre = document.createElement("pre"); pre.id = "audit"; pre.textContent = JSON.stringify(out);
-  document.body.appendChild(pre);
 }
 const PLOT_MODE = DATA.meta.mode === "plot";
 if (PLOT_MODE) { $("pageTitle").textContent = "kolach genome plot"; document.title = "kolach genome plot"; }
@@ -2538,8 +3032,10 @@ function route(keepEntry) {
   document.body.classList.toggle("bare", h.bare === "1");
   if (h.labels && [...$("labels").options].some((o) => o.value === h.labels)) $("labels").value = h.labels;
   if (h.layout && [...$("layout").options].some((o) => o.value === h.layout)) $("layout").value = h.layout;
+  $("colorMode").value = HAS_KO_CMP && h.cm === "enrichment" ? "enrichment" : "calls";
   if (h.g && genomes.includes(h.g)) genome = h.g;
   gsel.value = genome;
+  renderGenomeMeta();
   if (h.audit) { audit(); return; }
   if (keepEntry) setHash({ g: genome }, true);
   // Keep the selection only when re-drawing the same map or module (KGML entry ids are per map).
@@ -2576,7 +3072,9 @@ function route(keepEntry) {
     czMode = mode;
     $("mapview").classList.remove("open"); $("index").style.display = ""; setLegend(false);
     if ($("search").value !== (h.q || "")) $("search").value = h.q || "";
-    setIndexTab(["modules", "pathways"].includes(h.view) || (h.view === "cazy" && CZ) ? h.view : "maps");
+    if (h.mx && ["modules", "pathways", "cazy"].includes(h.mx) && (h.mx !== "cazy" || CZ)) mxState.kind = h.mx;
+    const validView = ["modules", "pathways"].includes(h.view) || (h.view === "cazy" && CZ) || (h.view === "matrix" && genomes.length > 1) || (h.view === "diagnostics" && DIAG);
+    setIndexTab(validView ? h.view : "maps");
     renderIndex();
   }
 }

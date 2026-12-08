@@ -64,6 +64,7 @@ SELECTED_DBS = set(config.get("databases", ["kofam"]))
 ADD_PATHWAYS = str(config.get("add_pathways", "false")).lower() in ("true", "1", "yes")
 ADD_SPECIALISATIONS = str(config.get("add_specialisations", "false")).lower() in ("true", "1", "yes")
 ADD_REPORT = str(config.get("add_report", "false")).lower() in ("true", "1", "yes")
+ADD_GENOME_PLOT = str(config.get("add_genome_plot", "false")).lower() in ("true", "1", "yes")
 KEEP_TOOL_OUTPUTS = str(config.get("keep_tool_outputs", "false")).lower() in ("true", "1", "yes")
 
 
@@ -146,6 +147,11 @@ if targets:
     if ADD_REPORT:
         include: "rules/build_report.smk"
         all_targets.append(combined_output(REPORT_FILE))
+    if ADD_GENOME_PLOT:
+        if not PREDICT_GENES:
+            raise ValueError("add_genome_plot requires genome_fasta inputs")
+        include: "rules/build_genome_plot.smk"
+        all_targets.append(combined_output(GENOME_PLOT_FILE))
 else:
     all_targets = []
 

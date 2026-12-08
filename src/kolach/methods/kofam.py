@@ -4,17 +4,16 @@ Reference: merenlab/anvio, tag v9, anvio/metabolism/annotate.py.
 This implementation operates on protein FASTA files, without a contigs database.
 """
 import gzip
-import hashlib
 import json
 import math
 from pathlib import Path
 import shutil
 import tarfile
 import tempfile
-from urllib.request import urlopen
 
 import polars as pl
 
+from kolach.utils.download import download_atomic, set_default_permissions
 from kolach.utils.tables import parse_distinct, raise_first_problem, read_table, require_columns, write_records
 
 REFERENCE = "https://github.com/merenlab/anvio/blob/v9/anvio/metabolism/annotate.py"
@@ -55,12 +54,9 @@ def download_kofam(directory):
         tmp = Path(tmp)
         manifest = {"method_reference": REFERENCE, "downloads": {}}
         for name in ("ko_list.gz", "profiles.tar.gz"):
-            digest = hashlib.sha256()
-            with urlopen(BASE_URL + name, timeout=120) as response, open(tmp / name, "wb") as out:
-                while block := response.read(1024 * 1024):
-                    out.write(block)
-                    digest.update(block)
-            manifest["downloads"][name] = {"url": BASE_URL + name, "sha256": digest.hexdigest()}
+            url = BASE_URL + name
+            digest = download_atomic(url, tmp / name, timeout=120)
+            manifest["downloads"][name] = {"url": url, "sha256": digest}
         with gzip.open(tmp / "ko_list.gz", "rb") as source, open(tmp / "ko_list", "wb") as out:
             shutil.copyfileobj(source, out)
         profiles = read_profiles(tmp / "ko_list")
@@ -79,6 +75,7 @@ def download_kofam(directory):
             raise ValueError(f"Missing {len(set(profiles) - found)} KOfam profiles")
         (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         for name in ("ko_list", "profiles.hmm", "manifest.json"):
+            set_default_permissions(tmp / name)
             (tmp / name).replace(directory / name)
 
 

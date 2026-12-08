@@ -46,11 +46,11 @@ PACKAGES = {
 EXECUTABLES = {
     "diamond": (["diamond", "--version"], None),
     "mmseqs": (["mmseqs", "version"], None),
-    "prodigal": (["prodigal", "-v"], None),
     "pplacer": (["pplacer", "--version"], None),
     "hmmsearch": (["hmmsearch", "-h"], r"HMMER \S+"),
 }
 _CHUNK = 1 << 20
+_UNSET = object()
 
 
 def sha256(path) -> str:
@@ -164,7 +164,7 @@ def database_records(config: dict) -> dict:
         from kolach.metabolism.modules import MODULES_CACHE
 
         records["kegg_modules"] = _optional_file(root / MODULES_CACHE)
-    if _truthy(config.get("add_pathways")) or _truthy(config.get("add_report")):
+    if _truthy(config.get("add_pathways")) or _truthy(config.get("add_report")) or _truthy(config.get("add_genome_plot")):
         records["kegg_hierarchy"] = _optional_file(root / "ko00001.json")
     if _truthy(config.get("add_report")):
         from kolach.kegg.maps import MAPS_CACHE
@@ -215,8 +215,7 @@ def tool_versions(config: dict, predicted_genes: bool) -> dict:
     if "dbcan" in databases:
         executables.append("diamond")
     if predicted_genes:
-        packages.append("pprodigal")
-        executables.append("prodigal")
+        packages.append("pyrodigal")
     if _truthy(config.get("add_specialisations")):
         packages.append("graftm")
         executables.extend(["pplacer", "hmmsearch"])
@@ -266,11 +265,20 @@ def output_records(config: dict, genomes, predicted_genes: bool) -> dict:
 
         # One viewer for the whole run, under visualizations/.
         relative.append(output_path(".", REPORT_FILE))
+    if _truthy(config.get("add_genome_plot")):
+        from kolach.report.viewer import GENOME_PLOT_FILE
+
+        relative.append(output_path(".", GENOME_PLOT_FILE))
     return {path.as_posix(): _optional_file(output_dir / path) for path in relative}
 
 
-def build_run_manifest(config: dict, *, argv, genomes, input_type) -> dict:
+def build_run_manifest(config: dict, *, argv, genomes, input_type, qc_summary=_UNSET) -> dict:
     predicted_genes = input_type == "genome"
+    if qc_summary is _UNSET:
+        from kolach.run.summary import compute_qc_summary
+
+        qc_summary = compute_qc_summary(config["output_dir"],
+                                        include_specialisations=_truthy(config.get("add_specialisations")))
     return {
         "manifest_version": MANIFEST_VERSION,
         "kolach_version": package_version(),
@@ -279,10 +287,12 @@ def build_run_manifest(config: dict, *, argv, genomes, input_type) -> dict:
         "input_type": input_type,
         "inputs": [{"genome": genome["name"], **file_record(genome["fasta"])} for genome in genomes],
         "gene_genome_map": _optional_file(config["gene_genome_map"]) if config.get("gene_genome_map") else None,
+        "metadata": _optional_file(config["metadata"]) if config.get("metadata") else None,
         "settings": {key: value for key, value in config.items() if key != "genomes"},
         "databases": database_records(config),
         "tools": tool_versions(config, predicted_genes),
         "outputs": output_records(config, genomes, predicted_genes),
+        "qc_summary": qc_summary,
     }
 
 
@@ -290,10 +300,10 @@ def remove_run_manifest(path) -> None:
     Path(path).unlink(missing_ok=True)
 
 
-def write_run_manifest(path, config: dict, *, argv, genomes, input_type) -> Path:
+def write_run_manifest(path, config: dict, *, argv, genomes, input_type, qc_summary=_UNSET) -> Path:
     """Build the manifest and write it atomically to `path` (whose directory the workflow created)."""
     path = Path(path)
-    manifest = build_run_manifest(config, argv=argv, genomes=genomes, input_type=input_type)
+    manifest = build_run_manifest(config, argv=argv, genomes=genomes, input_type=input_type, qc_summary=qc_summary)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:

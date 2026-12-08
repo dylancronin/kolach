@@ -53,12 +53,16 @@ EVIDENCE_COLUMNS = [
 ]
 DBCAN_EVIDENCE_COLUMNS = ["dbcan_feature_type", *COMBINED_EVIDENCE_NAMES.values(), "dbcan_method"]
 DBCAN_FEATURE_TYPES = {"hmm": "cazy_family", "dbCANsub": "cazy_subfamily", "diamond": "cazy_alignment"}
+EGGNOG_EXTRA_COLUMNS = [
+    "eggnog_pfams", "eggnog_cog_category", "eggnog_ec", "eggnog_preferred_name",
+]
 SUMMARY_COLUMNS = [
     "gene_id", "accepted_ko", "alternative_kos", "definition", "alternative_definition",
     "consensus_level", "evidence", "kofam_ko", "kofam_score_type",
     "kofam_bit_score", "kofam_evalue", "kofam_assignment", "kofam_threshold",
     "deepkoala_ko", "deepkoala_candidate_ko", "deepkoala_score", "deepkoala_threshold",
     "eggnog_ko", "eggnog_candidate_ko", "eggnog_bit_score", "eggnog_evalue",
+    *EGGNOG_EXTRA_COLUMNS,
 ]
 # One row per gene/KO hit of any tool; columns a tool does not report stay null.
 SOURCE = pl.Struct({"group": pl.String, "is_multi": pl.Boolean, "status": pl.String})
@@ -260,6 +264,10 @@ def _empty_hits() -> pl.DataFrame:
     return pl.DataFrame(schema=HIT_SCHEMA)
 
 
+def _empty_eggnog_extras() -> pl.DataFrame:
+    return pl.DataFrame(schema={"gene_id": pl.String, **{col: pl.String for col in EGGNOG_EXTRA_COLUMNS}})
+
+
 def _as_hits(frame: pl.DataFrame) -> pl.DataFrame:
     """Select the hit columns, adding nulls for absent fields and retaining integer scores."""
     return frame.select(pl.col(name) if name in frame.columns else pl.lit(None, dtype).alias(name)
@@ -394,15 +402,11 @@ def _eggnog_layout(path: Path) -> tuple[Optional[str], list[int]]:
     return header, skipped
 
 
-def eggnog_hits(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) -> pl.DataFrame:
-    """eggNOG hits; every input row is one seed source of its KOs.
-
-    A row naming several KOs is a multi-KO seed group, narrowed later per gene;
-    all sources of a gene/KO are kept for that step.
-    """
+def _read_eggnog_table(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Read eggNOG hits and per-gene supplementary annotations (PFAMs, COG_category, EC, Preferred_name)."""
     path = Path(tsv_path).expanduser().resolve()
     if _is_empty_input(path):
-        return _empty_hits()
+        return _empty_hits(), _empty_eggnog_extras()
     header, skipped = _eggnog_layout(path)
     if header is None:
         raise ValueError(f"eggNOG annotations file contains no valid header: '{path}'")
@@ -417,9 +421,13 @@ def eggnog_hits(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) 
     with open_text(path) as handle:
         table = _read_tool_table(handle, header=None, names=columns, skiprows=skipped)
     if table.is_empty():
-        return _empty_hits()
+        return _empty_hits(), _empty_eggnog_extras()
     table = _named(table, {"gene_id": ("query", "gene_id"), "raw_ko": ("kegg_ko", "ko"),
-                           "bit_score": ("score",), "e_value": ("evalue",)},
+                           "bit_score": ("score",), "e_value": ("evalue",),
+                           "eggnog_pfams": ("pfams", "eggnog_pfams"),
+                           "eggnog_cog_category": ("cog_category", "eggnog_cog_category"),
+                           "eggnog_ec": ("ec", "eggnog_ec"),
+                           "eggnog_preferred_name": ("preferred_name", "eggnog_preferred_name")},
                    legacy={"bit_score": "eggnog_bit_score", "e_value": "eggnog_evalue"})
     table = _parse_numbers(_check_gene_ids(table, path, "eggNOG"), ["bit_score"], ("e_value",))
 
@@ -432,6 +440,29 @@ def eggnog_hits(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) 
                           .then(pl.lit(THRESHOLD_PASSING))
                           .when(known).then(pl.lit(BELOW_THRESHOLD)).otherwise(pl.lit(UNKNOWN)),
     ).with_row_index("input_row")
+
+    extra_exprs = [
+        _text(col) if col in rows.columns else pl.lit("-").alias(col)
+        for col in EGGNOG_EXTRA_COLUMNS
+    ]
+    extras = (
+        rows.with_columns(
+            *extra_exprs,
+            rank=pl.col("original_status").replace_strict(STATUS_RANK, return_dtype=pl.Int8),
+        )
+        .sort(
+            ["gene_id", "rank", "bit_score", "e_value"],
+            descending=[False, True, True, False],
+            nulls_last=True,
+            maintain_order=True,
+        )
+        .group_by("gene_id", maintain_order=True)
+        .agg(
+            pl.col(col).filter(pl.col(col) != "-").first().fill_null("-").alias(col)
+            for col in EGGNOG_EXTRA_COLUMNS
+        )
+    )
+
     rows = rows.with_columns(is_multi=pl.col("kos").list.len() > 1).with_columns(
         source=pl.struct(group=pl.format("en_row{}", "input_row"), is_multi="is_multi", status="original_status"))
     hits = rows.explode("kos").drop_nulls("kos").rename({"kos": "ko"})
@@ -439,10 +470,20 @@ def eggnog_hits(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) 
         eggnog_sources=pl.col("source"), eggnog_shared_seed_hit=pl.col("is_multi").any())
     hits = _best_hits(hits.drop("source", "is_multi"), [("bit_score", True), ("e_value", False)])
     hits = hits.join(sources, on=["gene_id", "ko"], how="left", maintain_order="left")
-    return _as_hits(hits.with_columns(
+    hits = _as_hits(hits.with_columns(
         method=pl.lit("eggnog"), score_type=pl.lit("seed_hit"),
         bit_score_threshold=pl.lit(float(min_bitscore)), e_value_threshold=pl.lit(float(max_evalue)),
     ))
+    return hits, extras
+
+
+def eggnog_hits(tsv_path, min_bitscore: float = 60.0, max_evalue: float = 1e-5) -> pl.DataFrame:
+    """eggNOG hits; every input row is one seed source of its KOs.
+
+    A row naming several KOs is a multi-KO seed group, narrowed later per gene;
+    all sources of a gene/KO are kept for that step.
+    """
+    return _read_eggnog_table(tsv_path, min_bitscore, max_evalue)[0]
 
 
 # 2. Decide: the consensus rules for one gene
@@ -768,11 +809,21 @@ def _tool_summaries(tool_hits: dict[str, pl.DataFrame]) -> list[pl.DataFrame]:
     return [kofam, deepkoala, eggnog]
 
 
-def _gene_summary(decisions: pl.DataFrame, tool_hits: dict[str, pl.DataFrame]) -> pl.DataFrame:
+def _gene_summary(
+    decisions: pl.DataFrame,
+    tool_hits: dict[str, pl.DataFrame],
+    eggnog_extras: Optional[pl.DataFrame] = None,
+) -> pl.DataFrame:
     """The gene table: each gene's decision with every tool's KOs and metrics ('-' when a tool has none)."""
     summary = decisions
     for tool_summary in _tool_summaries(tool_hits):
         summary = summary.join(tool_summary, on="gene_id", how="left", maintain_order="left")
+    summary = summary.join(
+        eggnog_extras if eggnog_extras is not None else _empty_eggnog_extras(),
+        on="gene_id",
+        how="left",
+        maintain_order="left",
+    )
     return summary.select(pl.col(name).fill_null("-") for name in SUMMARY_COLUMNS)
 
 
@@ -966,12 +1017,13 @@ def integrate_annotations(
 
     # 1. Read: the hits of every tool given, and the genes.
     tool_hits = {}
+    eggnog_extras = None
     if kofam_tsv is not None:
         tool_hits["kofam"] = kofam_hits(kofam_tsv, heuristic_bitscore_fraction, heuristic_e_value)
     if deepkoala_tsv is not None:
         tool_hits["deepkoala"] = deepkoala_hits(deepkoala_tsv)
     if eggnog_tsv is not None:
-        tool_hits["eggnog"] = eggnog_hits(eggnog_tsv, eggnog_min_bitscore, eggnog_max_evalue)
+        tool_hits["eggnog"], eggnog_extras = _read_eggnog_table(eggnog_tsv, eggnog_min_bitscore, eggnog_max_evalue)
     active_tools = list(tool_hits)
     tables = list(tool_hits.values()) or [_empty_hits()]
     decision_columns = ["gene_id", "ko", "method", "original_status", "eggnog_sources", "definition"]
@@ -989,7 +1041,7 @@ def integrate_annotations(
                                         load_ko_definitions(_ko_list(database_dir)))
 
     # 3. Summarise: the gene table, and every hit with its cross-method status.
-    summary = _gene_summary(decisions, tool_hits)
+    summary = _gene_summary(decisions, tool_hits, eggnog_extras)
     # Use the same tool and row order as the decision table when assigning hit IDs.
     evidence = pl.concat([_evidence_text(table) for table in tables]).with_row_index("hit")
     evidence = evidence.join(statuses, on="hit", how="left").select(EVIDENCE_COLUMNS)

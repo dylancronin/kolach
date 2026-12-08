@@ -209,14 +209,14 @@ class TestWorkflowConfig(unittest.TestCase):
         self.assertEqual(config["genome_id"], "mag_01")
         self.assertIn("dbcan", config["databases"])
 
-    def test_annotate_genome_preflight_checks_pprodigal_and_duplicate_contigs(self):
-        with mock.patch("shutil.which", return_value=None), \
+    def test_annotate_genome_preflight_checks_pyrodigal_and_duplicate_contigs(self):
+        with mock.patch.dict("sys.modules", {"pyrodigal": None}), \
                 mock.patch.object(cli, "run_workflow") as run, \
                 contextlib.redirect_stderr(io.StringIO()) as err, \
                 self.assertRaises(SystemExit) as exit_:
             cli.main(["annotate", "--genome-fasta", "g.fna", "--database-dir", "db", "--databases", "kofam"])
         self.assertEqual(exit_.exception.code, 1)
-        self.assertIn("pprodigal", err.getvalue())
+        self.assertIn("pyrodigal", err.getvalue())
         run.assert_not_called()
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -414,7 +414,8 @@ class TestDatabaseDetection(unittest.TestCase):
             self.assertEqual(cli.downloaded_databases(tmp, deepkoala_release="202501"), ["eggnog"])
             # The default eggNOG download has no MMseqs database.
             self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["deepkoala"])
-            (Path(tmp) / "eggnog" / "eggnog.db.mmseqs").touch()
+            for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
+                (Path(tmp) / "eggnog" / f"eggnog.db.mmseqs{suffix}").write_text("fixture")
             self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["eggnog", "deepkoala"])
 
     def test_annotate_defaults_to_downloaded_databases(self):
@@ -648,6 +649,209 @@ class TestSlurmExecutor(unittest.TestCase):
         env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).parents[1]))
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(result.returncode, 42, result.stderr)
+
+
+class TestNewCliFeatures(unittest.TestCase):
+    def test_dry_run_download_and_annotate_skip_manifest(self):
+        with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+            cli.main(["download", "-D", "db", "-d", "kofam", "-n"])
+        self.assertIn("-n", run.call_args.kwargs["extra_args"])
+
+        from kolach.run import manifest as manifest_module
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            out.mkdir()
+            existing = out / "kolach_run.json"
+            existing.write_text('{"keep": true}\n')
+            fasta = Path(tmp) / "p.faa"
+            fasta.write_text(">g1\nMK\n")
+            with mock.patch.multiple(cli, remove_run_manifest=manifest_module.remove_run_manifest,
+                                     write_run_manifest=manifest_module.write_run_manifest), \
+                    mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                cli.main(["annotate", "-p", str(fasta), "-D", "db", "-d", "kofam", "-o", str(out), "-N"])
+            self.assertEqual(list(run.call_args.kwargs["extra_args"]), ["-n"])
+            self.assertEqual(json.loads(existing.read_text()), {"keep": True})
+            self.assertNotIn("QC summary", err.getvalue())
+
+    def test_qc_summary_printed_and_embedded_in_manifest(self):
+        from kolach.run import manifest as manifest_module
+        from kolach.run.summary import compute_qc_summary, format_qc_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "db"
+            (db / "kofam").mkdir(parents=True)
+            (db / "kofam" / "ko_list").write_text("knum\tthreshold\n")
+            (db / "kofam" / "profiles.hmm").write_text("HMMER3/f\n")
+            fasta = root / "p.faa"
+            fasta.write_text(">g1\nMK\n>g2\nMV\n>g3\nMQ\n")
+            out = root / "out"
+            (out / "annotations").mkdir(parents=True)
+            (out / "metabolism").mkdir(parents=True)
+            (out / "annotations" / "kolach_annotations.tsv").write_text(
+                "gene_id\taccepted_ko\tconsensus_level\n"
+                "g1\tK00001\tunanimous\n"
+                "g2\tK00002\tsingle_tool\n"
+                "g3\t-\tunannotated\n"
+            )
+            (out / "metabolism" / "kolach_kegg_modules.tsv").write_text(
+                "genome\tmodule_id\tcalled\nbin1\tM00001\tTrue\nbin1\tM00002\tFalse\n"
+            )
+            (out / "metabolism" / "kolach_metabolic_pathways.tsv").write_text(
+                "genome\tpathway\tcalled\nbin1\tp1\tTrue\nbin1\tp2\tTrue\n"
+            )
+            (out / "metabolism" / "kolach_cazy_substrates.tsv").write_text(
+                "genome\tsubstrate\tcalled\nbin1\tcellulose\tTrue\n"
+            )
+            summary = compute_qc_summary(out)
+            self.assertEqual(summary["total_genes"], 3)
+            self.assertEqual(summary["annotated_genes"], 2)
+            self.assertAlmostEqual(summary["annotated_pct"], 66.67)
+            self.assertEqual(summary["consensus_levels"], {"unanimous": 1, "single_tool": 1, "unannotated": 1})
+            self.assertEqual(summary["called_kegg_modules"], 1)
+            self.assertEqual(summary["called_emerge_pathways"], 2)
+            self.assertEqual(summary["called_cazy_substrates"], 1)
+            text = format_qc_summary(summary)
+            self.assertIn("3 genes, 2 annotated (66.7%)", text)
+            self.assertIn("unanimous=1", text)
+            self.assertIn("KEGG modules=1, EMERGE pathways=2, CAZy substrates=1", text)
+
+            with mock.patch.multiple(cli, remove_run_manifest=manifest_module.remove_run_manifest,
+                                     write_run_manifest=manifest_module.write_run_manifest), \
+                    mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch.object(cli, "run_workflow", return_value=0), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                cli.main(["annotate", "-p", str(fasta), "-D", str(db), "-d", "kofam", "-o", str(out)])
+            self.assertIn("QC summary: 3 genes, 2 annotated (66.7%)", err.getvalue())
+            recorded = json.loads((out / "kolach_run.json").read_text())
+            self.assertEqual(recorded["qc_summary"], {
+                **summary, "called_kegg_modules": None, "called_emerge_pathways": None, "called_cazy_substrates": None,
+            })
+            self.assertNotIn("Called:", err.getvalue())
+
+            # A failed QC summary warns but still writes kolach_run.json with qc_summary=None.
+            with mock.patch.multiple(cli, remove_run_manifest=manifest_module.remove_run_manifest,
+                                     write_run_manifest=manifest_module.write_run_manifest), \
+                    mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch.object(cli, "run_workflow", return_value=0), \
+                    mock.patch("kolach.run.summary.compute_qc_summary",
+                               side_effect=ValueError("malformed table")) as qc_mock, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                cli.main(["annotate", "-p", str(fasta), "-D", str(db), "-d", "kofam", "-o", str(out)])
+            qc_mock.assert_called_once()
+            self.assertIn("could not compute QC summary", err.getvalue())
+            recorded_fallback = json.loads((out / "kolach_run.json").read_text())
+            self.assertIsNone(recorded_fallback["qc_summary"])
+
+    def test_add_genome_plot_requires_genome_fasta(self):
+        with mock.patch.object(cli, "run_workflow") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as exit_:
+            cli.main(["annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-L"])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("--add-genome-plot requires --genome-fasta", err.getvalue())
+        run.assert_not_called()
+
+        with mock.patch.object(cli, "run_workflow") as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err, \
+                self.assertRaises(SystemExit) as exit_:
+            cli.main(["annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-z", "meta.tsv"])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("--metadata requires", err.getvalue())
+        run.assert_not_called()
+
+        args = parse("annotate", "-g", "bin1.fna", "-D", "db", "-d", "kofam", "-L", "-i", "custom_bin", "-z", "meta.tsv")
+        config = cli.annotate_config(args)
+        self.assertTrue(config["add_genome_plot"])
+        self.assertEqual(config["genome_id"], "custom_bin")
+        self.assertEqual(config["metadata"], "meta.tsv")
+
+    def test_manifest_records_pyrodigal_for_genome_runs(self):
+        from kolach.run import manifest as manifest_module
+
+        tools = manifest_module.tool_versions({"databases": ["kofam"]}, predicted_genes=True)
+        self.assertIn("pyrodigal", tools["packages"])
+        self.assertNotIn("pprodigal", tools["packages"])
+        self.assertNotIn("prodigal", tools["executables"])
+
+    def test_specialise_rerun_single_and_multi_genome_without_tool_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Single-genome run with no tools/ directory (--keep-tool-outputs off).
+            single = root / "single_run"
+            (single / "annotations").mkdir(parents=True)
+            (single / "metabolism").mkdir(parents=True)
+            (single / "annotations" / "kolach_annotations.tsv").write_text("gene_id\taccepted_ko\ng1\tK00001\n")
+            (single / "metabolism" / "kolach_graftm_markers.tsv").write_text(
+                "gene_id\tstatus\trefined_feature\tgate_ko\tgate_source\n"
+            )
+            (single / "metabolism" / "kolach_specialisation_metadata.json").write_text(
+                json.dumps({"genome_id": "mag1", "graftm_bundle": "v1", "kegg_modules": {"include_signature": False}})
+            )
+            with mock.patch("kolach.metabolism.specialise.specialise",
+                            return_value={"specialisations": root / "out1" / "kolach_specialisations.tsv"}) as spec, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["specialise", "-a", str(single), "-o", str(root / "out1"), "-m", "meta.tsv"])
+            self.assertEqual(spec.call_args.kwargs["genome_id"], "mag1")
+            self.assertIsNone(spec.call_args.kwargs["genome_column"])
+            self.assertEqual(spec.call_args.kwargs["markers"], single / "metabolism" / "kolach_graftm_markers.tsv")
+            self.assertEqual(spec.call_args.kwargs["metadata_path"], "meta.tsv")
+
+            # Multi-genome run with no tools/ directory (--keep-tool-outputs off).
+            multi = root / "multi_run"
+            (multi / "annotations").mkdir(parents=True)
+            (multi / "metabolism").mkdir(parents=True)
+            (multi / "annotations" / "kolach_annotations.tsv").write_text(
+                "gene_id\tgenome\tsource_gene_id\taccepted_ko\nmag1__g1\tmag1\tg1\tK00001\n"
+            )
+            (multi / "metabolism" / "kolach_graftm_markers.tsv").write_text(
+                "gene_id\tgenome\tsource_gene_id\tstatus\trefined_feature\tgate_ko\tgate_source\n"
+            )
+            (multi / "metabolism" / "kolach_specialisation_metadata.json").write_text(
+                json.dumps({"genome_id": None, "genome_column": "genome", "graftm_bundle": "v1"})
+            )
+            with mock.patch("kolach.metabolism.specialise.specialise",
+                            return_value={"specialisations": root / "out2" / "kolach_specialisations.tsv"}) as spec, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["specialise", "-a", str(multi), "-o", str(root / "out2")])
+            self.assertIsNone(spec.call_args.kwargs["genome_id"])
+            self.assertEqual(spec.call_args.kwargs["genome_column"], "genome")
+            self.assertEqual(spec.call_args.kwargs["markers"], multi / "metabolism" / "kolach_graftm_markers.tsv")
+
+    def test_report_plot_genome_and_export_cli_wiring(self):
+        from kolach.analysis.export import EXPORT_FORMATS
+
+        self.assertEqual(cli.EXPORT_FORMATS, EXPORT_FORMATS)
+
+        with mock.patch("kolach.report.viewer.build_report", return_value=Path("r.html")) as build_rep, \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["report", "-a", "run_dir", "-D", "db", "-C", "cmp_dir", "-M", "meta.tsv"])
+        self.assertEqual(build_rep.call_args.kwargs["compare_dir"], "cmp_dir")
+        self.assertEqual(build_rep.call_args.kwargs["metadata"], "meta.tsv")
+
+        with mock.patch("kolach.report.viewer.build_genome_plot", return_value=Path("p.html")) as build_plot, \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["plot-genome", "-a", "run_dir", "-M", "meta.tsv"])
+        self.assertEqual(build_plot.call_args.kwargs["metadata"], "meta.tsv")
+
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_:
+            cli.main(["export", "-o", "out"])
+        self.assertEqual(exit_.exception.code, 2)
+
+        with mock.patch("kolach.analysis.export.export_annotations",
+                        return_value={"kegg-mapper": [Path("out/kegg.tsv")]}) as exp, \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["export", "-a", "run_dir", "-o", "out", "-f", "kegg-mapper", "anvio",
+                      "-A", "-g", "mag1", "--anvio-gene-map", "anvio-ids.tsv"])
+        self.assertEqual(exp.call_args.args, ("out",))
+        self.assertEqual(exp.call_args.kwargs["annotation_dir"], "run_dir")
+        self.assertEqual(exp.call_args.kwargs["formats"], ["kegg-mapper", "anvio"])
+        self.assertTrue(exp.call_args.kwargs["include_alternatives"])
+        self.assertEqual(exp.call_args.kwargs["genomes"], ["mag1"])
+        self.assertEqual(exp.call_args.kwargs["anvio_gene_map"], "anvio-ids.tsv")
 
 
 if __name__ == "__main__":

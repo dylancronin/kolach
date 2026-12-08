@@ -1,92 +1,93 @@
-"""Parallel prokaryotic gene prediction via pprodigal (-p meta)."""
-import gzip
-import math
+"""Parallel prokaryotic gene prediction via pyrodigal (metagenomic mode)."""
+from concurrent.futures import ThreadPoolExecutor
+import io
 from pathlib import Path
+import re
 import shutil
-import subprocess
 import tempfile
+from typing import Optional
 
-EXECUTABLES = ("pprodigal", "prodigal")
-DEFAULT_MAX_CHUNKSIZE = 2000
+from kolach.utils.tables import open_text
+
+# A fresh GeneFinder per contig numbers every contig as sequence 1; these restore
+# Prodigal's run-wide <seqnum>_<n> IDs (seqnum = the contig's 1-based position).
+_HEADER_ID = re.compile(r"(?m)^(>[^\n]*?# ID=)1_(?=\d+;)")
+_GFF_SEQNUM = re.compile(r"(?m)^(# Sequence Data: seqnum=)1;")
+
+
+def _write_numbered(handle, write, seqnum: int, **options) -> None:
+    """Write one contig's records with Prodigal's run-wide sequence number."""
+    buffer = io.StringIO()
+    write(buffer, **options)
+    text = _HEADER_ID.sub(lambda m: f"{m.group(1)}{seqnum}_", buffer.getvalue())
+    handle.write(_GFF_SEQNUM.sub(lambda m: f"{m.group(1)}{seqnum};", text))
 
 
 def check_dependencies():
-    """Fail before launching the workflow when pprodigal or prodigal is missing."""
-    for executable in EXECUTABLES:
-        if not shutil.which(executable):
-            raise FileNotFoundError(
-                f"The '{executable}' executable was not found in PATH. "
-                "Please install prodigal and pprodigal (e.g. `conda install -c bioconda prodigal` "
-                "and `pip install pprodigal`)."
-            )
+    """Fail fast when pyrodigal is unavailable."""
+    try:
+        import pyrodigal  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            "Gene prediction from nucleotide genomes needs pyrodigal. "
+            "Install it with `pip install pyrodigal` or activate the kolach environment."
+        ) from exc
 
 
-def _is_gzipped(path: Path) -> bool:
-    return path.suffix.lower() in (".gz", ".gzip")
+def _read_fasta(fasta_path: Path) -> list[tuple[str, str]]:
+    """Read nucleotide contigs as (contig_id, sequence) pairs, rejecting empty or duplicate contigs."""
+    contigs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    current_id: Optional[str] = None
+    chunks: list[str] = []
 
+    def _finish_contig() -> None:
+        if current_id is None:
+            return
+        seq = "".join(chunks)
+        if not seq:
+            raise ValueError(f"Genome FASTA '{fasta_path}' contains an empty sequence for '{current_id}'.")
+        contigs.append((current_id, seq))
 
-def _count_sequences(fasta_path: Path) -> int:
-    count = 0
-    with open(fasta_path, "r", encoding="utf-8", errors="replace") as handle:
+    with open_text(fasta_path) as handle:
         for line in handle:
-            if line.startswith(">"):
-                count += 1
-    return count
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.startswith(">"):
+                _finish_contig()
+                header_tokens = stripped[1:].split()
+                if not header_tokens:
+                    raise ValueError(f"Genome FASTA '{fasta_path}' contains an empty sequence header.")
+                contig_id = header_tokens[0]
+                if contig_id in seen:
+                    raise ValueError(f"Genome FASTA '{fasta_path}' contains duplicate contig ID '{contig_id}'.")
+                seen.add(contig_id)
+                current_id = contig_id
+                chunks = []
+            else:
+                if current_id is None:
+                    raise ValueError(f"Genome FASTA '{fasta_path}' has sequence data before its first header.")
+                chunks.append(stripped)
+        _finish_contig()
 
-
-def _count_gff_sequences(gff_path: Path) -> int:
-    if not gff_path.is_file():
-        return 0
-    with open(gff_path, "r", encoding="utf-8", errors="replace") as handle:
-        return sum(1 for line in handle if line.startswith("# Sequence Data:"))
-
-
-def _write_without_stops(source: Path, target: Path) -> None:
-    """Copy prodigal proteins, dropping the terminal '*' stop codon.
-
-    DeepKOALA maps '*' to its <unk> token, so a trailing stop would change its
-    input relative to stop-free protein FASTAs (e.g. anvi'o exports).
-    """
-    if not source.is_file():
-        raise FileNotFoundError(f"pprodigal wrote no protein FASTA ('{source.name}').")
-    with open(source, "r", encoding="utf-8", errors="replace") as src, \
-            open(target, "w", encoding="utf-8") as dst:
-        for line in src:
-            if not line.startswith(">"):
-                line = line.rstrip("\r\n").rstrip("*")
-                if not line:
-                    continue
-                line += "\n"
-            dst.write(line)
-
-
-def resolve_chunksize(num_sequences: int, threads: int, chunksize=None) -> int:
-    """Choose pprodigal -C: explicit value, or evenly split contigs across threads (capped at 2000)."""
-    if chunksize is not None and str(chunksize) not in ("", "None"):
-        value = int(chunksize)
-        if value <= 0:
-            raise ValueError(f"prodigal chunksize must be positive, got {chunksize}")
-        return value
-    tasks = max(1, int(threads))
-    if num_sequences <= 0:
-        return 1
-    return max(1, min(DEFAULT_MAX_CHUNKSIZE, math.ceil(num_sequences / tasks)))
+    return contigs
 
 
 def predict_genes(genome_fasta, protein_fasta, gff_output=None, fna_output=None, threads=1, chunksize=None):
-    """Run pprodigal in metagenomic mode (-p meta) to predict proteins from a genome FASTA.
+    """Run pyrodigal in metagenomic mode (meta=True) to predict proteins from a genome FASTA.
 
     Args:
         genome_fasta: Path to input nucleotide FASTA (plain or .gz).
-        protein_fasta: Path for predicted protein FASTA (-a).
-        gff_output: Optional path for GFF gene coordinates (-o / -f gff).
-        fna_output: Optional path for predicted gene nucleotide FASTA (-d).
-        threads: Number of parallel Prodigal worker tasks (-T).
-        chunksize: Sequences per pprodigal chunk (-C). When None, auto-sized to
-            ceil(num_contigs / threads) capped at 2000 so single genomes still
-            parallelize across threads.
+        protein_fasta: Path for predicted protein FASTA (without terminal '*' stops).
+        gff_output: Optional path for GFF3 gene coordinates.
+        fna_output: Optional path for predicted gene nucleotide FASTA.
+        threads: Number of parallel worker threads across contigs.
+        chunksize: Deprecated/unused (accepted for backwards compatibility with pprodigal callers).
     """
+    del chunksize
     check_dependencies()
+    import pyrodigal
 
     genome_path = Path(genome_fasta).expanduser().resolve()
     if not genome_path.is_file():
@@ -105,61 +106,55 @@ def predict_genes(genome_fasta, protein_fasta, gff_output=None, fna_output=None,
         fna_path = Path(fna_output).expanduser().resolve()
         fna_path.parent.mkdir(parents=True, exist_ok=True)
 
-    tasks = max(1, int(threads))
+    contigs = _read_fasta(genome_path)
+    if not contigs:
+        raise ValueError(f"Genome FASTA '{genome_fasta}' contains no sequences.")
 
-    with tempfile.TemporaryDirectory(prefix="kolach_pprodigal_") as tmpdir:
+    workers = max(1, int(threads))
+
+    def _find_contig_genes(sequence: str):
+        # A per-contig GeneFinder keeps predictions independent of thread count;
+        # _write_numbered restores run-wide seqnum/ID numbering.
+        return pyrodigal.GeneFinder(meta=True).find_genes(sequence)
+
+    if workers == 1 or len(contigs) == 1:
+        predictions = [_find_contig_genes(seq) for _, seq in contigs]
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(contigs))) as executor:
+            predictions = list(executor.map(_find_contig_genes, (seq for _, seq in contigs)))
+
+    with tempfile.TemporaryDirectory(prefix="kolach_pyrodigal_") as tmpdir:
         tmp = Path(tmpdir)
-        input_path = genome_path
-        if _is_gzipped(genome_path):
-            input_path = tmp / "genome.fna"
-            with gzip.open(genome_path, "rb") as src, open(input_path, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-
-        num_sequences = _count_sequences(input_path)
-        if num_sequences == 0:
-            raise ValueError(f"Genome FASTA '{genome_fasta}' contains no sequences.")
-        resolved_chunksize = resolve_chunksize(num_sequences, tasks, chunksize)
-
-        # pprodigal writes into the final paths; keep raw output in tmp so a
-        # failed run never leaves a plausible-looking protein FASTA behind.
         raw_proteins = tmp / "proteins.faa"
         raw_gff = tmp / "genes.gff"
-        # pprodigal passes -q to each prodigal itself and has no -q option
-        # (argparse would reject it). GFF is always written: it is how the
-        # run is checked for completeness below.
-        cmd = [
-            "pprodigal",
-            "-i", str(input_path),
-            "-a", str(raw_proteins),
-            "-o", str(raw_gff),
-            "-f", "gff",
-            "-p", "meta",
-            "-T", str(tasks),
-            "-C", str(resolved_chunksize),
-        ]
         raw_fna = tmp / "genes.fna"
+
+        total_genes = 0
+        with open(raw_proteins, "w", encoding="utf-8") as faa_handle:
+            for seqnum, ((contig_id, _), genes) in enumerate(zip(contigs, predictions), start=1):
+                total_genes += len(genes)
+                # include_stop=False omits trailing '*', which DeepKOALA maps to <unk>.
+                _write_numbered(faa_handle, genes.write_translations, seqnum,
+                                sequence_id=contig_id, include_stop=False)
+
+        if total_genes == 0 or raw_proteins.stat().st_size == 0:
+            raise ValueError(f"pyrodigal predicted no proteins from '{genome_fasta}'.")
+
+        if gff_path is not None:
+            with open(raw_gff, "w", encoding="utf-8") as gff_handle:
+                for seqnum, ((contig_id, _), genes) in enumerate(zip(contigs, predictions), start=1):
+                    _write_numbered(gff_handle, genes.write_gff, seqnum,
+                                    sequence_id=contig_id, header=(seqnum == 1))
+
         if fna_path is not None:
-            cmd += ["-d", str(raw_fna)]
+            with open(raw_fna, "w", encoding="utf-8") as fna_handle:
+                for seqnum, ((contig_id, _), genes) in enumerate(zip(contigs, predictions), start=1):
+                    _write_numbered(fna_handle, genes.write_genes, seqnum, sequence_id=contig_id)
 
-        subprocess.run(cmd, check=True)
-
-        # pprodigal never checks its worker threads, and prodigal stops at an
-        # empty sequence, so a short run can still exit 0. Prodigal writes one
-        # "# Sequence Data:" header per input sequence it processed.
-        reported = _count_gff_sequences(raw_gff)
-        if reported != num_sequences:
-            raise ValueError(
-                f"pprodigal processed {reported} of {num_sequences} sequences in '{genome_fasta}' "
-                "(a prodigal worker failed, or the FASTA has an empty sequence)."
-            )
-
-        _write_without_stops(raw_proteins, protein_path)
+        shutil.copyfile(raw_proteins, protein_path)
         if gff_path is not None:
             shutil.copyfile(raw_gff, gff_path)
         if fna_path is not None:
             shutil.copyfile(raw_fna, fna_path)
-
-    if protein_path.stat().st_size == 0:
-        raise ValueError(f"pprodigal predicted no proteins from '{genome_fasta}'.")
 
     return protein_path

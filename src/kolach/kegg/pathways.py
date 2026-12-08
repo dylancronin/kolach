@@ -1,12 +1,14 @@
 import json
 import re
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 from urllib.request import Request
-import pandas as pd
+
+import polars as pl
 
 from kolach import package_version
 from kolach.utils.download import download_atomic
+from kolach.utils.tables import lookup, read_table, write_text_table
 from kolach.analysis.integrate import KO_REGEX as KO_TOKEN_REGEX
 
 
@@ -150,7 +152,7 @@ def annotate_pathways(
     database_dir: Union[str, Path],
     ko_col: str = "accepted_ko",
     verbose: bool = True,
-) -> pd.DataFrame:
+) -> pl.DataFrame:
     """Annotate a table containing KO identifiers with KEGG functional categories and pathways.
 
     Args:
@@ -161,7 +163,7 @@ def annotate_pathways(
         verbose: If True, print progress and status messages.
 
     Returns:
-        pd.DataFrame: Augmented DataFrame containing category, subcategory, and pathway columns.
+        pl.DataFrame: Augmented DataFrame containing category, subcategory, and pathway columns.
     """
     in_path = Path(annotation_table).expanduser().resolve()
     if not in_path.is_file():
@@ -182,20 +184,19 @@ def annotate_pathways(
     if verbose:
         print(f"[kolach] Loaded {len(kegg_map):,} KO hierarchy mappings.")
 
-    # keep_default_na=False keeps literal cell values such as "NA" or "None" (for
-    # example gene IDs) intact instead of turning them into blanks on write-back.
-    df = pd.read_csv(in_path, sep="\t", dtype=str, keep_default_na=False)
+    # read_table preserves every cell as literal text (e.g. "NA", "None", "").
+    df = read_table(in_path)
     if ko_col not in df.columns:
         raise ValueError(
             f"Column '{ko_col}' not found in {in_path}. Available columns: {list(df.columns)}"
         )
 
     if verbose:
-        print(f"[kolach] Annotating '{ko_col}' across {len(df):,} genes in {in_path.name}...")
+        print(f"[kolach] Annotating '{ko_col}' across {df.height:,} genes in {in_path.name}...")
 
     # Function to lookup a single or multi-KO string
-    def lookup_kos(val: str) -> tuple[str, str, str]:
-        if pd.isna(val) or not val or str(val).strip() in ("", "-", "None", "nan"):
+    def lookup_kos(val: Optional[str]) -> tuple[str, str, str]:
+        if val is None or not val or str(val).strip() in ("", "-", "None", "nan"):
             return "-", "-", "-"
         # Same KO token pattern as integration.
         kos = KO_TOKEN_REGEX.findall(str(val))
@@ -212,13 +213,19 @@ def annotate_pathways(
         return _join(cats), _join(subcats), _join(paths)
 
     # Each distinct KO cell is looked up once, then attached to every row with that cell.
-    distinct = pd.unique(df[ko_col])
-    lookups = pd.DataFrame([lookup_kos(value) for value in distinct], index=distinct,
-                           columns=["category", "subcategory", "pathway"], dtype=object)
-    by_row = lookups.reindex(df[ko_col])
-    cat_series = pd.Series(by_row["category"].to_numpy(), index=df.index, dtype=object)
-    subcat_series = pd.Series(by_row["subcategory"].to_numpy(), index=df.index, dtype=object)
-    path_series = pd.Series(by_row["pathway"].to_numpy(), index=df.index, dtype=object)
+    distinct = df[ko_col].unique(maintain_order=True).to_list()
+    cat_map: dict[str, str] = {}
+    subcat_map: dict[str, str] = {}
+    path_map: dict[str, str] = {}
+    for value in distinct:
+        cat, subcat, path = lookup_kos(value)
+        cat_map[value] = cat
+        subcat_map[value] = subcat
+        path_map[value] = path
+
+    cat_series = lookup(df[ko_col], cat_map, dtype=pl.String).fill_null("-").alias("kegg_brite_category")
+    subcat_series = lookup(df[ko_col], subcat_map, dtype=pl.String).fill_null("-").alias("kegg_brite_subcategory")
+    path_series = lookup(df[ko_col], path_map, dtype=pl.String).fill_null("-").alias("kegg_brite_pathway")
 
     # If columns already exist (e.g. re-running or updating), remove them before inserting
     existing_to_drop = [
@@ -228,7 +235,7 @@ def annotate_pathways(
         ] if c in df.columns
     ]
     if existing_to_drop:
-        df = df.drop(columns=existing_to_drop)
+        df = df.drop(existing_to_drop)
 
     # Insert columns directly adjacent to definition/alternative_definition or ko_col
     insert_after = None
@@ -237,24 +244,24 @@ def annotate_pathways(
             insert_after = candidate
             break
 
+    new_cols = ["kegg_brite_category", "kegg_brite_subcategory", "kegg_brite_pathway"]
+    cols = list(df.columns)
     if insert_after is not None:
-        idx = df.columns.get_loc(insert_after) + 1
-        df.insert(idx, "kegg_brite_pathway", path_series)
-        df.insert(idx, "kegg_brite_subcategory", subcat_series)
-        df.insert(idx, "kegg_brite_category", cat_series)
+        idx = cols.index(insert_after) + 1
+        ordered_cols = cols[:idx] + new_cols + cols[idx:]
     else:
-        df["kegg_brite_category"] = cat_series
-        df["kegg_brite_subcategory"] = subcat_series
-        df["kegg_brite_pathway"] = path_series
+        ordered_cols = cols + new_cols
+
+    df = df.with_columns(cat_series, subcat_series, path_series).select(ordered_cols)
 
     out_path = Path(output_tsv).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(out_path, sep="\t", index=False)
+    write_text_table(df, out_path)
 
     if verbose:
-        annotated_count = (cat_series != "-").sum()
+        annotated_count = int((df["kegg_brite_category"] != "-").sum())
         print(
-            f"[kolach] Successfully annotated {annotated_count:,}/{len(df):,} genes with KEGG BRITE hierarchies.\n"
+            f"[kolach] Successfully annotated {annotated_count:,}/{df.height:,} genes with KEGG BRITE hierarchies.\n"
             f"[kolach] Wrote {out_path} ({out_path.stat().st_size / 1024 / 1024:.2f} MB)."
         )
 

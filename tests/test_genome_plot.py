@@ -273,6 +273,19 @@ class TestPlotGenomeCli(unittest.TestCase):
         listed = {group for groups_ in report.EMERGE_CATEGORIES.values() for group in groups_}
         self.assertEqual(groups - listed, set())
 
+    def test_genome_plot_embeds_optional_metadata(self):
+        gff = self.dir / "genes.gff"
+        gff.write_text(PRODIGAL_GFF)
+        meta = self.dir / "meta.tsv"
+        meta.write_text("genome\tcompleteness\tgroup\nmag\t99.1\tsoil\n")
+        out = report.build_genome_plot(self.run, genome_id="mag", gffs=[gff], metadata=meta)
+        data = read_payload(out)
+        self.assertEqual(data["meta"]["mode"], "plot")
+        self.assertIsNone(data["diagnostics"])
+        self.assertIsNone(data["compare"])
+        self.assertEqual(data["metadata"]["columns"], ["completeness", "group"])
+        self.assertEqual(data["metadata"]["genomes"]["mag"], {"completeness": "99.1", "group": "soil"})
+
 
 if __name__ == "__main__":
     unittest.main()

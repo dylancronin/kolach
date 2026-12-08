@@ -16,6 +16,7 @@ import polars as pl
 
 from kolach.methods.graftm import MARKER_FEATURES, PLACEMENTS_FILE
 from kolach.run.layout import ANNOTATIONS, annotation_directory, output_path, read_path
+from kolach.run.metadata import join_genome_metadata, load_genome_metadata
 from kolach.utils.tables import (
     lookup, parse_distinct, raise_first_problem, read_table, repeated_rows, require_columns, write_records,
 )
@@ -371,7 +372,8 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
                cazy_from_dbcan=False, product_table=None, cazy_product=None,
                reaction_threshold=0.7, ko_threshold=0.6, reactions_file=None,
                pathways_file=None, graftm_manifest=None, graftm_bundle=None, database_dir=None,
-               include_signature=False, write_matrices=False, organized=False) -> dict[str, Path]:
+               include_signature=False, write_matrices=False, organized=False,
+               metadata_path=None) -> dict[str, Path]:
     """Run genome-level analysis offline, using a KEGG module cache when supplied.
 
     `kolach annotate --add-specialisations` supplies `markers` (the GraftM table)
@@ -383,6 +385,11 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     for threshold in (reaction_threshold, ko_threshold):
         if not math.isfinite(threshold) or not 0 <= threshold <= 1:
             raise ValueError("Coverage thresholds must be finite and within [0, 1]")
+
+    genome_metadata = (
+        load_genome_metadata(metadata_path, reserved_columns=SPECIALISATION_COLUMNS)
+        if metadata_path is not None else None
+    )
 
     module_cache = _module_cache(annotation_table, database_dir)
     if module_cache is not None:
@@ -466,11 +473,25 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     # 4. Apply the original priorities; preserve empty cells and 'None detected'.
     specialisations = []
     assessments = []
+    # With one named genome (e.g. one genome of a multi-genome run), the other
+    # metadata rows are expected, so only a missing genome is worth a warning.
+    joined_metadata = (
+        join_genome_metadata(products.keys(), genome_metadata, warn_unmatched=genome_id is None)
+        if genome_metadata is not None else None
+    )
+    if genome_metadata is not None and genome_id is not None:
+        missing = [genome for genome in products if genome not in genome_metadata.rows]
+        if missing:
+            warnings.warn(f"Genome(s) missing from metadata '{genome_metadata.path.name}' "
+                          f"(filled with '-'): {', '.join(missing)}", UserWarning, stacklevel=2)
     cazy_assessment = ("dbcan" if cazy_from_dbcan else "imported_product" if cazy_product
                        or any(name.startswith("CAZy") for name in pathway_names) else "unassessed")
     for genome, calls in products.items():
         labels = classify_specialisation(calls, features[genome])
-        specialisations.append({"genome": genome, **labels})
+        row = {"genome": genome, **labels}
+        if joined_metadata is not None:
+            row.update(joined_metadata[genome])
+        specialisations.append(row)
         counts = marker_counts.get(genome, {})
         # Comparison only: the primary label if CAZy used signature pairs only.
         signature_label = (classify_specialisation({**calls, **signature_calls[genome]}, features[genome])["specialisation"]
@@ -502,7 +523,11 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
         parent.mkdir(parents=True, exist_ok=True)
     write_tsv(paths["product"], ["genome", *pathway_names],
               [{"genome": genome, **calls} for genome, calls in products.items()])
-    write_tsv(paths["specialisations"], SPECIALISATION_COLUMNS, specialisations)
+    spec_columns = (
+        [*SPECIALISATION_COLUMNS, *genome_metadata.columns]
+        if genome_metadata is not None else SPECIALISATION_COLUMNS
+    )
+    write_tsv(paths["specialisations"], spec_columns, specialisations)
     write_tsv(paths["pathways"], DETAIL_COLUMNS, details)
     assessment_columns = list(assessments[0]) if assessments else ["genome"]
     write_tsv(paths["assessment"], assessment_columns, assessments)
@@ -513,6 +538,7 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     provenance = json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
     inputs = {"annotations": annotation_table, "genome_map": gene_genome_map, "markers": markers,
               "product": product_table, "cazy_product": cazy_product,
+              "genome_metadata": str(genome_metadata.path) if genome_metadata is not None else None,
               **({f"cazy_rules_{name}": path for name, path in cazy_rules.RULE_SHEETS.items()}
                  if cazy_from_dbcan else {}),
               "graftm_placements": PLACEMENTS_FILE if markers else None}
@@ -531,6 +557,12 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
         "graftm_bundle": (json.loads(Path(graftm_manifest).read_text(encoding="utf-8"))
                           if graftm_manifest and Path(graftm_manifest).is_file() else graftm_bundle),
         "pathway_evaluation": "imported_product" if product_table else "legacy_compatible",
+        "genome_metadata": ({
+            "path": str(genome_metadata.path),
+            "sha256": genome_metadata.sha256,
+            "id_column": genome_metadata.id_column,
+            "columns": list(genome_metadata.columns),
+        } if genome_metadata is not None else None),
         "inputs": {name: {"path": str(Path(path).resolve()), "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
                    for name, path in {**inputs, **rule_inputs}.items() if path is not None},
     })
