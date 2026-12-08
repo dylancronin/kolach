@@ -235,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         action="extend",
         default=None,
-        help="Input nucleotide genome FASTA file(s), or directories of them. Runs pprodigal (-p meta) on each "
+        help="Input nucleotide genome FASTA file(s), or directories of them. Runs pyrodigal in metagenomic mode on each "
         "genome to predict proteins before annotation; several genomes are handled as for --protein-fasta.",
     )
 
@@ -243,8 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-C", "--prodigal-chunksize",
         type=positive_int,
         default=None,
-        help="Sequences per pprodigal chunk (-C) when using --genome-fasta. "
-        "By default, auto-sized to ceil(contigs / threads) capped at 2000.",
+        help="Deprecated pprodigal option retained for compatibility. Pyrodigal schedules contigs directly.",
     )
 
     annotate_parser.add_argument(
@@ -686,6 +685,9 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument(
         "-g", "--genomes", nargs="+", default=None,
         help="Only export these genomes (default: all genomes).")
+    export_parser.add_argument(
+        "-I", "--anvio-gene-map", default=None,
+        help="TSV mapping Kolach gene_id to integer gene_callers_id in the target anvi'o contigs database.")
 
     # Environment, database, and Slurm preflight check.
     check_parser = subparsers.add_parser(
@@ -732,9 +734,11 @@ def downloaded_databases(database_dir, deepkoala_release="latest", eggnog_mode="
         found.append("kofam")
     eggnog = root / "eggnog"
     # Same gate as annotate_eggnog's db input.
-    if any((eggnog / name).exists() for name in (".download_complete", "eggnog_proteins.dmnd", "eggnog.db")) \
-            and (eggnog_mode != "mmseqs" or any(eggnog.glob("eggnog.db.mmseqs*"))):
-        found.append("eggnog")
+    if any((eggnog / name).exists() for name in (".download_complete", "eggnog_proteins.dmnd", "eggnog.db")):
+        from kolach.methods.eggnog import mmseqs_database
+
+        if eggnog_mode != "mmseqs" or mmseqs_database(eggnog) is not None:
+            found.append("eggnog")
     # manifest.json is written last, so an interrupted download (an empty
     # YYYYMM directory) does not count. "latest" picks the newest local
     # release directory, so that one must be complete.
@@ -1172,7 +1176,7 @@ def main(argv=None):
 
             qc_summary = None
             try:
-                qc_summary = compute_qc_summary(args.output_dir)
+                qc_summary = compute_qc_summary(args.output_dir, include_specialisations=args.add_specialisations)
             except (OSError, ValueError) as exc:
                 print(f"kolach annotate: warning: could not compute QC summary: {exc}", file=sys.stderr)
             try:
@@ -1338,6 +1342,7 @@ def main(argv=None):
                 protein_fasta=args.protein_fasta,
                 contigs=args.contigs,
                 genomes=args.genomes,
+                anvio_gene_map=args.anvio_gene_map,
             )
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach export: error: {error}\n")

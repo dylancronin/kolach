@@ -12,6 +12,22 @@ import sysconfig
 import tempfile
 
 REFERENCE = "https://github.com/eggnogdb/eggnog-mapper"
+ANNOTATION_DATABASE_FILES = ("eggnog.db", "eggnog.taxa.db")
+DIAMOND_DATABASE = "eggnog_proteins.dmnd"
+
+
+def database_file_present(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
+def mmseqs_database(directory: Path) -> Path | None:
+    """Find the upstream MMseqs database or the older flat Kolach path."""
+    for name in ("mmseqs/mmseqs.db", "eggnog.db.mmseqs"):
+        prefix = directory / name
+        suffixes = ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype")
+        if all(database_file_present(Path(f"{prefix}{suffix}")) for suffix in suffixes):
+            return prefix
+    return None
 
 
 def _package_data_dir():
@@ -93,10 +109,11 @@ def annotate(args, output_file):
         )
 
     mode = getattr(args, "eggnog_mode", "diamond")
-    if mode == "mmseqs" and not any(db_dir.glob("eggnog.db.mmseqs*")):
+    mmseqs_db = mmseqs_database(db_dir) if mode == "mmseqs" else None
+    if mode == "mmseqs" and mmseqs_db is None:
         raise FileNotFoundError(
             f"eggNOG MMseqs database not found in {db_dir}. The MMseqs search mode "
-            "requires the eggNOG MMseqs2 database files (eggnog.db.mmseqs*), which are "
+            "requires the complete eggNOG MMseqs2 database and index, which are "
             "not part of the default DIAMOND download. Download the MMseqs database and "
             "place it in the eggNOG database directory, or use --eggnog-mode diamond."
         )
@@ -150,6 +167,8 @@ def annotate(args, output_file):
                 cmd.extend(["--dmnd_block_size", str(block_size)])
             if index_chunks is not None:
                 cmd.extend(["--dmnd_index_chunks", str(index_chunks)])
+        elif mmseqs_db is not None:
+            cmd.extend(["--mmseqs_db", str(mmseqs_db)])
 
         env = os.environ.copy()
         env["EGGNOG_DATA_DIR"] = str(db_dir)

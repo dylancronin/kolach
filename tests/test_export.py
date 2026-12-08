@@ -63,6 +63,13 @@ def _write_single_run(root: Path) -> tuple[Path, Path, Path, Path]:
     return ann_tsv, faa, gff, contigs
 
 
+def _write_anvio_map(path: Path, genes: list[str]) -> Path:
+    path.write_text("gene_id\tgene_callers_id\n" + "".join(
+        f"{gene}\t{i}\n" for i, gene in enumerate(genes, start=1)
+    ))
+    return path
+
+
 class TestExportSingleGenome(unittest.TestCase):
     def test_kegg_mapper_default_and_alternatives(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,7 +105,11 @@ class TestExportSingleGenome(unittest.TestCase):
             out = Path(tmp) / "out"
             _write_single_run(root)
 
-            res = export_annotations(out, annotation_dir=root, formats=["anvio"])
+            with self.assertRaisesRegex(ValueError, "integer gene_callers_id"):
+                export_annotations(out, annotation_dir=root, formats=["anvio"])
+            self.assertEqual(list(out.iterdir()), [])
+            mapping = _write_anvio_map(root / "anvio.tsv", [f"contig1_{i}" for i in range(1, 5)])
+            res = export_annotations(out, annotation_dir=root, formats=["anvio"], anvio_gene_map=mapping)
             path = res["anvio"][0]
             with open(path, encoding="utf-8", newline="") as handle:
                 reader = csv.DictReader(handle, delimiter="\t")
@@ -115,15 +126,58 @@ class TestExportSingleGenome(unittest.TestCase):
 
             by_key = {(r["gene_callers_id"], r["source"], r["accession"]): r for r in rows}
             # Best e-value between kofam (1e-50) and eggnog (2e-45) is 1e-50
-            self.assertEqual(float(by_key[("contig1_1", "kolach_KO", "K00001")]["e_value"]), 1e-50)
+            self.assertEqual(float(by_key[("1", "kolach_KO", "K00001")]["e_value"]), 1e-50)
             # DeepKOALA/no-evalue call falls back to 0.0
-            self.assertEqual(by_key[("contig1_2", "kolach_KO", "K00003")]["e_value"], "0.0")
+            self.assertEqual(by_key[("2", "kolach_KO", "K00003")]["e_value"], "0.0")
             # dbCAN rows emitted for GH13, CBM48, and GH5
-            self.assertEqual(by_key[("contig1_1", "kolach_dbCAN", "GH13")]["function"], "GH13 (starch)")
-            self.assertEqual(by_key[("contig1_1", "kolach_dbCAN", "CBM48")]["function"], "CBM48 (starch)")
-            self.assertEqual(by_key[("contig1_3", "kolach_dbCAN", "GH5")]["function"], "GH5")
+            self.assertEqual(by_key[("1", "kolach_dbCAN", "GH13")]["function"], "GH13 (starch)")
+            self.assertEqual(by_key[("1", "kolach_dbCAN", "CBM48")]["function"], "CBM48 (starch)")
+            self.assertEqual(by_key[("3", "kolach_dbCAN", "GH5")]["function"], "GH5")
             # Unannotated gene omitted
-            self.assertFalse(any(r["gene_callers_id"] == "contig1_4" for r in rows))
+            self.assertFalse(any(r["gene_callers_id"] == "4" for r in rows))
+
+            mapping.write_text("gene_id\tgene_callers_id\ncontig1_1\t1\ncontig1_2\t01\n")
+            with self.assertRaisesRegex(ValueError, "share anvi'o gene_callers_id"):
+                export_annotations(out, annotation_dir=root, formats=["anvio"], anvio_gene_map=mapping)
+
+    def test_export_output_cannot_alias_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "run"
+            _, fasta, _, _ = _write_single_run(root)
+            original = fasta.read_bytes()
+            out = Path(tmp) / "out"
+            out.mkdir()
+            destination = out / "kolach_proteins.faa"
+            for alias in (destination.hardlink_to, destination.symlink_to):
+                alias(fasta)
+                with self.assertRaisesRegex(ValueError, "overwrite an input file"):
+                    export_annotations(out, annotation_dir=root, formats=["kegg-mapper", "fasta"])
+                self.assertEqual(list(out.iterdir()), [destination])
+                self.assertEqual(fasta.read_bytes(), original)
+                destination.unlink()
+            fasta.rename(destination)
+            with self.assertRaisesRegex(ValueError, "overwrite an input file"):
+                export_annotations(out, annotation_dir=root, formats=["fasta"], protein_fasta=destination)
+            self.assertEqual(destination.read_bytes(), original)
+
+    def test_genbank_preserves_genetic_code_and_checks_all_cds_contigs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "run"
+            _, _, gff, contigs = _write_single_run(root)
+            out = Path(tmp) / "out"
+            version, sequence, features = gff.read_text().split("\n", 2)
+            gff.write_text(f"{version}\n{sequence}\n# Model Data: version=Prodigal.v2.6.3;transl_table=4;uses_sd=1\n"
+                           + features.replace("ID=1_2;", "ID=1_2;transl_table=25;"))
+            written = export_annotations(out, annotation_dir=root, formats=["genbank"], contigs=contigs)
+            gbk = written["genbank"][0]
+            original = gbk.read_text()
+            self.assertEqual([line.strip() for line in original.splitlines() if "/transl_table" in line],
+                             ["/transl_table=4", "/transl_table=25", "/transl_table=4", "/transl_table=4"])
+            with gff.open("a") as handle:
+                handle.write("unmatched\tProdigal\tCDS\t1\t9\t.\t+\t0\tID=2_1\n")
+            with self.assertRaisesRegex(ValueError, "missing from the contig FASTA: unmatched"):
+                export_annotations(out, annotation_dir=root, formats=["genbank"], contigs=contigs)
+            self.assertEqual(gbk.read_text(), original)
 
     def test_fasta_auto_discovery_and_headers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,7 +304,9 @@ class TestExportSingleGenome(unittest.TestCase):
             out = Path(tmp) / "out"
             _, _, _, contigs = _write_single_run(root)
 
-            res = export_annotations(out, annotation_dir=root, formats=EXPORT_FORMATS, contigs=contigs)
+            mapping = _write_anvio_map(root / "anvio.tsv", [f"contig1_{i}" for i in range(1, 5)])
+            res = export_annotations(out, annotation_dir=root, formats=EXPORT_FORMATS, contigs=contigs,
+                                     anvio_gene_map=mapping)
             self.assertEqual(set(res.keys()), set(EXPORT_FORMATS))
             for paths in res.values():
                 self.assertTrue(all(p.is_file() for p in paths))
@@ -296,11 +352,13 @@ class TestExportMultiGenome(unittest.TestCase):
             c_b.write_text(">c1\n" + "CTA" * 20 + "\n", encoding="utf-8")
 
             out = Path(tmp) / "exported"
+            mapping = _write_anvio_map(root / "anvio.tsv", ["magA__c1_1", "magB__c1_1"])
             res = export_annotations(
                 out,
                 annotation_dir=root,
                 formats=EXPORT_FORMATS,
                 contigs=[c_a, c_b],
+                anvio_gene_map=mapping,
             )
 
             # Per-genome FASTA, GFF3, GenBank files

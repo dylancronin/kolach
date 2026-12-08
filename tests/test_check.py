@@ -80,6 +80,8 @@ class TestCheckDatabases(unittest.TestCase):
             (root / "kofam" / "ko_list").touch()
             (root / "eggnog").mkdir()
             (root / "eggnog" / ".download_complete").touch()
+            for name in ("eggnog.db", "eggnog.taxa.db", "eggnog_proteins.dmnd"):
+                (root / "eggnog" / name).write_text("fixture")
             (root / "deepkoala" / "202608").mkdir(parents=True)
             (root / "deepkoala" / "202608" / "manifest.json").write_text("{}")
             (root / "dbcan").mkdir()
@@ -123,6 +125,33 @@ class TestCheckDatabases(unittest.TestCase):
             for name in ("kofam", "eggnog", "deepkoala", "dbcan", "graftm"):
                 self.assertEqual(by_name[name]["status"], "fail", f"{name}: {by_name[name]}")
                 self.assertIn("expected directory", by_name[name]["detail"])
+
+    def test_eggnog_checks_search_assets_for_each_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eggnog = root / "eggnog"
+            eggnog.mkdir()
+            (eggnog / ".download_complete").touch()
+
+            def eggnog_check():
+                return next(item for item in check.check_databases(root) if item["name"] == "eggnog")
+
+            self.assertEqual(eggnog_check()["status"], "fail")
+            (eggnog / "eggnog.db").write_text("fixture")
+            (eggnog / "eggnog.taxa.db").write_text("fixture")
+            (eggnog / "eggnog_proteins.dmnd").touch()
+            (eggnog / "eggnog.db.mmseqs.index").write_text("partial index")
+            self.assertEqual(eggnog_check()["status"], "fail")
+            mmseqs_dir = eggnog / "mmseqs"
+            mmseqs_dir.mkdir()
+            for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
+                (mmseqs_dir / f"mmseqs.db{suffix}").write_text("fixture")
+            result = eggnog_check()
+            self.assertEqual(result["status"], "ok")
+            self.assertTrue(result["mmseqs"])
+            self.assertFalse(result["diamond"])
+            (eggnog / "eggnog_proteins.dmnd").write_text("fixture")
+            self.assertTrue(eggnog_check()["diamond"])
 
 
 class TestCheckSlurmAndCLI(unittest.TestCase):
