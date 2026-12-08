@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
+import ssl
 import tarfile
 import tempfile
 import unittest
@@ -33,7 +35,7 @@ class TestDownloadRetry(unittest.TestCase):
         side_effects = [
             _http_error(429),
             _http_error(503),
-            URLError("temporary dns failure"),
+            URLError(socket.gaierror(socket.EAI_AGAIN, "temporary dns failure")),
             io.BytesIO(b"hello world"),
         ]
         with mock.patch.object(download, "urlopen", side_effect=side_effects) as fake_open, \
@@ -66,6 +68,18 @@ class TestDownloadRetry(unittest.TestCase):
         ), mock.patch.object(download.time, "sleep", side_effect=sleeps.append):
             download.download_atomic("https://example.invalid/x", dest, retries=1, backoff=1.0)
         self.assertEqual(sleeps, [7.0])
+
+    def test_does_not_retry_permanent_url_errors(self):
+        dest = self.root / "permanent.bin"
+        for reason in (ssl.SSLError("certificate verify failed"),
+                       socket.gaierror(socket.EAI_NONAME, "unknown host"), "bad url"):
+            with self.subTest(reason=reason):
+                with mock.patch.object(download, "urlopen", side_effect=URLError(reason)) as fake_open, \
+                        mock.patch.object(download.time, "sleep") as fake_sleep:
+                    with self.assertRaises(URLError):
+                        download.download_atomic("https://example.invalid/x", dest, retries=3)
+                self.assertEqual(fake_open.call_count, 1)
+                fake_sleep.assert_not_called()
 
     def test_does_not_retry_non_transient_http_errors_or_validation_errors(self):
         dest = self.root / "not_found.bin"
@@ -100,7 +114,7 @@ class TestDownloadRetry(unittest.TestCase):
                 if not self.failed:
                     self.failed = True
                     return b"partial"
-                raise URLError("reset mid-stream")
+                raise URLError(ConnectionResetError("reset mid-stream"))
 
         with mock.patch.object(
             download, "urlopen", side_effect=[PartialStream(), io.BytesIO(b"complete")]

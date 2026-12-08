@@ -1107,13 +1107,18 @@ def main(argv=None):
         if not args.databases and not args.refresh_kegg:
             parser.error("--databases is required unless --refresh-kegg is given")
         config = download_config(args)
-        if slurm_args and "deepkoala" in config["databases"]:
+        # A dry run resolves the release best-effort, so it still previews offline
+        # (the workflow would otherwise query GenomeNet itself).
+        if (slurm_args or args.dry_run) and "deepkoala" in config["databases"]:
             from kolach.methods.deepkoala import resolve_release
 
             try:
                 config["deepkoala_release"] = resolve_release(args.deepkoala_release)
             except (OSError, ValueError) as exc:
-                parser.exit(1, f"kolach download: error: {exc}\n")
+                if not args.dry_run:
+                    parser.exit(1, f"kolach download: error: {exc}\n")
+                print(f"kolach download: warning: could not resolve the DeepKOALA release ({exc}); "
+                      f"previewing it as '{args.deepkoala_release}'", file=sys.stderr)
             config["deepkoala_release_resolved"] = True
         # A download is done when its files exist: without mtime-only triggers, a
         # kolach upgrade that edits a rule would re-download (and need network).
@@ -1133,6 +1138,9 @@ def main(argv=None):
     elif args.command == "annotate":
         from kolach.analysis.integrate import read_fasta_ids
 
+        if args.prodigal_chunksize is not None:
+            print("kolach annotate: warning: --prodigal-chunksize is deprecated and ignored "
+                  "(pyrodigal schedules contigs directly)", file=sys.stderr)
         config = annotate_config(args)
         try:
             if args.add_specialisations:
@@ -1157,6 +1165,12 @@ def main(argv=None):
                 check_combined_ids(gene_ids)
             elif args.protein_fasta and args.gene_genome_map:
                 check_gene_genome_map(args.gene_genome_map, gene_ids[args.genomes[0]["name"]])
+            if args.metadata:
+                # Validate now, not in specialise_genomes/build_report after every tool has run.
+                from kolach.metabolism.specialise import SPECIALISATION_COLUMNS
+                from kolach.run.metadata import load_genome_metadata
+
+                load_genome_metadata(args.metadata, reserved_columns=SPECIALISATION_COLUMNS)
         except (OSError, ImportError, ValueError) as exc:
             parser.exit(1, f"kolach annotate: error: {exc}\n")
         # A manifest left by an earlier run would describe outputs this run replaces.
@@ -1214,11 +1228,14 @@ def main(argv=None):
         if args.add_pathways:
             from kolach.kegg.pathways import annotate_pathways
 
-            annotate_pathways(
-                annotation_table=args.output_file,
-                output_tsv=args.output_file,
-                database_dir=args.database_dir,
-            )
+            try:
+                annotate_pathways(
+                    annotation_table=args.output_file,
+                    output_tsv=args.output_file,
+                    database_dir=args.database_dir,
+                )
+            except (ValueError, OSError) as error:
+                parser.exit(1, f"kolach integrate: error: {error}\n")
 
     elif args.command == "specialise":
         from kolach.metabolism.specialise import specialise
@@ -1360,12 +1377,15 @@ def main(argv=None):
     elif args.command == "pathway":
         from kolach.kegg.pathways import annotate_pathways
 
-        annotate_pathways(
-            annotation_table=args.annotation_table,
-            output_tsv=args.output_file,
-            database_dir=args.database_dir,
-            ko_col=args.ko_column,
-        )
+        try:
+            annotate_pathways(
+                annotation_table=args.annotation_table,
+                output_tsv=args.output_file,
+                database_dir=args.database_dir,
+                ko_col=args.ko_column,
+            )
+        except (ValueError, OSError) as error:
+            parser.exit(1, f"kolach pathway: error: {error}\n")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
+import json
 import math
 from pathlib import Path
 import re
@@ -21,6 +23,7 @@ from typing import Iterable
 
 from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, genome_name
 from kolach.run.layout import ANNOTATIONS, GENES_DIR, annotation_directory, read_path
+from kolach.run.manifest import RUN_MANIFEST
 from kolach.utils.tables import open_text, read_table, write_records
 
 EXPORT_FORMATS = ("gff3", "genbank", "anvio", "kegg-mapper", "fasta")
@@ -194,8 +197,22 @@ def _resolve_annotation_table(
     return table_path, run_dir
 
 
+def _run_genome_names(run_dir: Path) -> list[str]:
+    """The single-genome run's names (--genome-id and the FASTA name) from its manifest."""
+    try:
+        manifest = json.loads((run_dir / RUN_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(manifest, dict):
+        return []
+    settings = manifest.get("settings") if isinstance(manifest.get("settings"), dict) else {}
+    names = [settings.get("genome_id")]
+    names += [item.get("genome") for item in manifest.get("inputs") or [] if isinstance(item, dict)]
+    return [str(name) for name in dict.fromkeys(names) if name]
+
+
 def _load_annotations(
-    table_path: Path, genomes_filter: Iterable[str] | None = None
+    table_path: Path, genomes_filter: Iterable[str] | None = None, run_genomes: Iterable[str] | None = None
 ) -> tuple[list[dict[str, str]], list[str], list[str], bool]:
     """Load annotation rows, selected genomes, all run genomes, and multi-genome flag."""
     frame = read_table(table_path, required=("gene_id", "accepted_ko"))
@@ -220,6 +237,12 @@ def _load_annotations(
         wanted = list(dict.fromkeys(genomes_filter))
         if len(wanted) > 1:
             raise ValueError("Cannot filter multiple genomes on an annotation table without a 'genome' column")
+        names = list(run_genomes or ())
+        if not names:
+            raise ValueError("Cannot check the requested genome: the annotation table has no 'genome' column "
+                             "and the run manifest names no genome; omit --genomes")
+        if wanted[0] not in names:
+            raise ValueError(f"Requested genome(s) not found in this run: {wanted[0]} (the run has {', '.join(names)})")
         return rows, wanted, wanted, False
     return rows, [], [], False
 
@@ -622,6 +645,14 @@ def _format_gbk_qualifier(key: str, value: str, *, quoted: bool = True, hard_wra
     return lines
 
 
+def _locus_name(contig_id: str) -> str:
+    """A LOCUS name that fits GenBank's 16-character field; ACCESSION/VERSION keep the full ID."""
+    name = re.sub(r"\s+", "_", contig_id) or "contig"
+    if len(name) <= 16:
+        return name
+    return f"{name[:7]}_{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}"
+
+
 def _format_gbk_origin(sequence: str) -> list[str]:
     """Format nucleotide sequence in standard GenBank ORIGIN 60-bp blocks."""
     seq = sequence.lower()
@@ -758,7 +789,7 @@ def _export_genbank(
             for records in records_by_file:
                 for contig_id, _, seq in records:
                     seq_len = len(seq)
-                    locus_name = re.sub(r"\s+", "_", contig_id) or "contig"
+                    locus_name = _locus_name(contig_id)
                     out.write(
                         f"LOCUS       {locus_name:<16} {seq_len:>11} bp    DNA     linear   BCT {date_str}\n"
                     )
@@ -895,7 +926,10 @@ def export_annotations(
         raise ValueError("An anvi'o gene map requires the anvio export format")
 
     table_path, run_dir = _resolve_annotation_table(annotation_dir, annotation_table)
-    rows, known_genomes, all_genomes, is_multi = _load_annotations(table_path, genomes_filter=genomes)
+    rows, known_genomes, all_genomes, is_multi = _load_annotations(
+        table_path, genomes_filter=genomes,
+        run_genomes=_run_genome_names(run_dir) if genomes is not None else None,
+    )
     index = _AnnotationIndex(rows)
 
     out_dir = Path(output_dir).expanduser().resolve()

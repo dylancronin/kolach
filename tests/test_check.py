@@ -112,8 +112,14 @@ class TestCheckDatabases(unittest.TestCase):
 
             items = check.check_databases(root)
             by_name = {item["name"]: item for item in items}
-            for name in ("kofam", "deepkoala", "dbcan", "graftm", "ko00001.json", "kegg_modules.json", "kegg_maps.json"):
+            for name in ("kofam", "dbcan", "graftm", "ko00001.json", "kegg_modules.json", "kegg_maps.json"):
                 self.assertEqual(by_name[name]["status"], "fail", f"{name}: {by_name[name]}")
+            # An interrupted newer DeepKOALA release only warns while an older one is complete.
+            self.assertEqual(by_name["deepkoala"]["status"], "warn")
+            self.assertEqual(by_name["deepkoala"]["release"], "202608")
+            (root / "deepkoala" / "202608" / "manifest.json").unlink()
+            by_name = {item["name"]: item for item in check.check_databases(root)}
+            self.assertEqual(by_name["deepkoala"]["status"], "fail")
 
     def test_file_at_database_subdir_fails_without_crashing(self):
         with tempfile.TemporaryDirectory() as tmp:
