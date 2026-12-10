@@ -972,6 +972,25 @@ class TestNewCliFeatures(unittest.TestCase):
         self.assertEqual(exp.call_args.kwargs["genomes"], ["mag1"])
         self.assertEqual(exp.call_args.kwargs["anvio_gene_map"], "anvio-ids.tsv")
 
+    def test_download_forces_mmseqs_refresh_only_for_an_invalid_completed_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eggnog = Path(tmp) / "eggnog"
+            mmseqs = eggnog / "mmseqs"
+            mmseqs.mkdir(parents=True)
+            marker = eggnog / ".mmseqs_download_complete"
+            marker.touch()
+            args = ["download", "-D", tmp, "-d", "eggnog", "-M", "-n"]
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(args)
+            self.assertEqual(run.call_args.kwargs["extra_args"],
+                             ["--rerun-triggers", "mtime", "--forcerun", "download_eggnog_mmseqs", "-n"])
+            for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
+                (mmseqs / f"mmseqs.db{suffix}").write_bytes(b"db")
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(args)
+            self.assertEqual(run.call_args.kwargs["extra_args"], ["--rerun-triggers", "mtime", "-n"])
+            self.assertTrue(marker.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

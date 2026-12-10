@@ -168,7 +168,7 @@ if targets:
         params:
             include_specialisations=ADD_SPECIALISATIONS,
             genome_id=config.get("genome_id") or (
-                genome_name(GENOME_FASTA or SOURCE_PROTEINS) if not MULTI_GENOME else None
+                genome_name(config.get("genome_fasta") or config["protein_fasta"]) if not MULTI_GENOME else None
             ),
             genome_order=list(GENOMES) if MULTI_GENOME else None,
             metadata=SUMMARY_METADATA,

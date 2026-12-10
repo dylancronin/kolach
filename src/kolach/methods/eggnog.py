@@ -14,6 +14,8 @@ import tempfile
 REFERENCE = "https://github.com/eggnogdb/eggnog-mapper"
 ANNOTATION_DATABASE_FILES = ("eggnog.db", "eggnog.taxa.db")
 DIAMOND_DATABASE = "eggnog_proteins.dmnd"
+MMSEQS_COMPLETE = ".mmseqs_download_complete"
+MMSEQS_DIRECTORY = "mmseqs"
 
 
 def database_file_present(path: Path) -> bool:
@@ -22,7 +24,7 @@ def database_file_present(path: Path) -> bool:
 
 def mmseqs_database(directory: Path) -> Path | None:
     """Find the upstream MMseqs database or the older flat Kolach path."""
-    for name in ("mmseqs/mmseqs.db", "eggnog.db.mmseqs"):
+    for name in (f"{MMSEQS_DIRECTORY}/mmseqs.db", "eggnog.db.mmseqs"):
         prefix = directory / name
         suffixes = ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype")
         if all(database_file_present(Path(f"{prefix}{suffix}")) for suffix in suffixes):
@@ -59,6 +61,45 @@ def ensure_package_data_dir():
         return data_dir
     except OSError:
         return None
+
+
+def download_mmseqs_database(directory: Path) -> None:
+    """Install the pinned MMseqs bundle after verifying a staged copy."""
+    if mmseqs_database(directory) is not None:
+        return
+
+    ensure_package_data_dir()
+    with tempfile.TemporaryDirectory(prefix=".mmseqs-download-", dir=directory) as tmp:
+        stage = Path(tmp)
+        # The upstream downloader skips these shared assets when they already exist.
+        # A fresh MMseqs directory lets it retry an interrupted extraction.
+        for name in (*ANNOTATION_DATABASE_FILES, "go-basic.obo"):
+            source = directory / name
+            if source.is_file():
+                (stage / name).symlink_to(source.resolve())
+
+        subprocess.run(
+            ["download_eggnog_data.py", "-y", "-D", "-M", "--release", "3.0", "--data_dir", str(stage)],
+            env={**os.environ, "EGGNOG_DATA_DIR": str(stage)},
+            check=True,
+        )
+        staged_mmseqs = stage / MMSEQS_DIRECTORY
+        staged_db = mmseqs_database(stage)
+        if staged_db is None or staged_db.parent != staged_mmseqs:
+            raise RuntimeError(
+                f"eggNOG MMseqs2 database was not found after running download_eggnog_data.py -M for {directory}; "
+                "upstream may not publish it for this release."
+            )
+        if mmseqs_database(directory) is not None:
+            return  # Another download completed while the staging directory was populated.
+        target = directory / MMSEQS_DIRECTORY
+        if target.is_symlink():
+            raise RuntimeError(f"Incomplete eggNOG MMseqs2 directory is a symlink: {target}")
+        target.mkdir(exist_ok=True)
+        for asset in staged_mmseqs.iterdir():
+            asset.replace(target / asset.name)
+        if mmseqs_database(directory) is None:
+            raise RuntimeError(f"Installed eggNOG MMseqs2 database is incomplete: {target}")
 
 
 def _optional(value):

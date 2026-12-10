@@ -1191,11 +1191,21 @@ def main(argv=None):
         # A download is done when its files exist: without mtime-only triggers, a
         # kolach upgrade that edits a rule would re-download (and need network).
         extra = ["--rerun-triggers", "mtime"]
+        force_rules = []
         if args.refresh_kegg:
             # The KEGG outputs are update() files, so forcing them keeps the old copy
             # until the replacement is validated; --keep-going tries both refreshes.
-            extra += ["--forcerun", "download_kegg_hierarchy", "download_kegg_modules", "download_kegg_maps",
-                      "--keep-going"]
+            force_rules.extend(["download_kegg_hierarchy", "download_kegg_modules", "download_kegg_maps"])
+        if args.eggnog_mmseqs:
+            from kolach.methods.eggnog import MMSEQS_COMPLETE, mmseqs_database
+
+            eggnog_dir = Path(args.database_dir).expanduser() / "eggnog"
+            if (eggnog_dir / MMSEQS_COMPLETE).is_file() and mmseqs_database(eggnog_dir) is None:
+                force_rules.append("download_eggnog_mmseqs")
+        if force_rules:
+            extra += ["--forcerun", *force_rules]
+        if args.refresh_kegg:
+            extra.append("--keep-going")
         if args.dry_run:
             extra.append("-n")
         returncode = run_workflow("download.smk", config, cores=1, slurm_args=slurm_args,

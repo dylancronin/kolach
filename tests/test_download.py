@@ -219,6 +219,11 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
         eggnog_dir = db / "eggnog"
         eggnog_dir.mkdir(parents=True)
         (eggnog_dir / ".download_complete").touch()
+        partial_dir = eggnog_dir / "mmseqs"
+        partial_dir.mkdir()
+        partial_db = partial_dir / "mmseqs.db"
+        partial_db.write_bytes(b"partial")
+        (eggnog_dir / "eggnog.db").write_bytes(b"annotation database")
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
         args_log = self.root / "args.json"
@@ -241,6 +246,7 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("MMseqs2 database was not found", failed.stdout + failed.stderr)
         self.assertFalse((eggnog_dir / ".mmseqs_download_complete").exists())
+        self.assertEqual(partial_db.read_bytes(), b"partial")
         recorded_args = json.loads(args_log.read_text(encoding="utf-8"))
         self.assertIn("-D", recorded_args)
         self.assertIn("-M", recorded_args)
@@ -253,8 +259,11 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
             "from pathlib import Path\n"
             f"open({str(args_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
             "data_dir = Path(sys.argv[sys.argv.index('--data_dir') + 1])\n"
+            "assert (data_dir / 'eggnog.db').read_bytes() == b'annotation database'\n"
             "mmseqs_dir = data_dir / 'mmseqs'\n"
-            "mmseqs_dir.mkdir(parents=True, exist_ok=True)\n"
+            "if mmseqs_dir.exists():\n"
+            "    raise SystemExit(0)\n"
+            "mmseqs_dir.mkdir()\n"
             "for suffix in ('', '.index', '.dbtype', '_h', '_h.index', '_h.dbtype'):\n"
             "    (mmseqs_dir / f'mmseqs.db{suffix}').write_bytes(b'ok')\n",
             encoding="utf-8",
@@ -266,6 +275,8 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
         )
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertTrue((eggnog_dir / ".mmseqs_download_complete").is_file())
+        self.assertEqual(partial_db.read_bytes(), b"ok")
+        self.assertEqual((eggnog_dir / "eggnog.db").read_bytes(), b"annotation database")
 
 
 if __name__ == "__main__":

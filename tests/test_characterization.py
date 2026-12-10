@@ -5,11 +5,14 @@ eggNOG multi-KO disambiguation, FASTA ordering, score selection, definition
 resolution, and table exports.
 """
 import bz2
+import csv
 import gzip
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
 
 import polars as pl
 
@@ -568,6 +571,22 @@ class TestCharacterization(unittest.TestCase):
         with gzip.open(gz_dk, "wt", encoding="utf-8") as stream:
             stream.write("name\tpredict_label\ng1\tK00002\n")
         self.assertEqual(integrate_annotations(deepkoala_tsv=gz_dk).summary["accepted_ko"].to_list(), ["K00002"])
+
+    def test_tool_table_archives_and_large_fields(self):
+        limit = csv.field_size_limit()
+        table = self._write_tsv("labels.tsv", "name\tpredict_label\tprobability\tthreshold\tnotes\n"
+                                f"g1\tK00002\t1\t0.5\t{'x' * (limit + 1)}")
+        archive_zip = self.tmp / "labels.tsv.zip"
+        with zipfile.ZipFile(archive_zip, "w") as archive:
+            archive.write(table, arcname=table.name)
+        archive_tar = self.tmp / "labels.tsv.tar.gz"
+        with tarfile.open(archive_tar, "w:gz") as archive:
+            archive.add(table, arcname=table.name)
+        for path in (table, archive_zip, archive_tar):
+            with self.subTest(path=path):
+                result = integrate_annotations(deepkoala_tsv=path)
+                self.assertEqual(result.summary["accepted_ko"].to_list(), ["K00002"])
+                self.assertEqual(csv.field_size_limit(), limit)
 
 
 if __name__ == "__main__":

@@ -9,17 +9,22 @@ both tables with the same text and missing-value marker as the TSVs.
 
 import bz2
 from collections import Counter
+from contextlib import ExitStack, contextmanager
 import csv
 from dataclasses import dataclass, field
 import gzip
+import io
 from itertools import groupby, islice
 import lzma
 import math
 from operator import itemgetter
 from pathlib import Path
 import re
+import tarfile
+from threading import Lock
 from typing import NamedTuple, Optional, Union
 import warnings
+import zipfile
 
 import polars as pl
 
@@ -164,19 +169,33 @@ _NA_VALUES = frozenset({
     "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan",
     "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
 })
+_CSV_FIELD_LIMIT_LOCK = Lock()
 
 
+@contextmanager
 def _open_tool_source(source):
-    """Open a tool table path, inferring gzip/bz2/xz compression and stripping a UTF-8 BOM."""
+    """Open a tool table or the single member of an archive as UTF-8 text."""
     path = Path(source)
     suffix = path.suffix.lower()
-    if suffix in (".gz", ".gzip"):
-        return gzip.open(path, "rt", encoding="utf-8-sig", errors="strict", newline="")
-    if suffix == ".bz2":
-        return bz2.open(path, "rt", encoding="utf-8-sig", errors="strict", newline="")
-    if suffix in (".xz", ".lzma"):
-        return lzma.open(path, "rt", encoding="utf-8-sig", errors="strict", newline="")
-    return open(path, "rt", encoding="utf-8-sig", errors="strict", newline="")
+    with ExitStack() as stack:
+        if suffix == ".zip":
+            archive = stack.enter_context(zipfile.ZipFile(path))
+            members = [info for info in archive.infolist() if not info.is_dir()]
+            open_member = archive.open
+        elif path.name.lower().endswith((".tar", ".tar.gz", ".tar.bz2", ".tar.xz")):
+            archive = stack.enter_context(tarfile.open(path))
+            members = [member for member in archive if member.isfile()]
+            open_member = archive.extractfile
+        else:
+            opener = {".gz": gzip.open, ".gzip": gzip.open, ".bz2": bz2.open,
+                      ".xz": lzma.open, ".lzma": lzma.open}.get(suffix, open)
+            yield stack.enter_context(opener(path, "rt", encoding="utf-8-sig", newline=""))
+            return
+
+        if len(members) != 1:
+            raise ValueError(f"Expected one table in archive '{path}', found {len(members)} files")
+        stream = open_member(members[0])
+        yield stack.enter_context(io.TextIOWrapper(stream, encoding="utf-8-sig", newline=""))
 
 
 def _dedupe_columns(names: list[str]) -> list[str]:
@@ -274,10 +293,27 @@ def _read_tool_table(source, *, header: Optional[int] = 0, names: Optional[list[
         return pl.DataFrame({name: pl.Series(values, dtype=pl.String)
                              for name, values in zip(columns, col_data)})
 
+    def parse(handle):
+        start = handle.tell()
+        try:
+            return _parse(handle)
+        except csv.Error as exc:
+            if not str(exc).startswith("field larger than field limit"):
+                raise
+            # csv's field limit is process-wide. Raise it only for the retry,
+            # then restore the caller's limit before another retry can begin.
+            with _CSV_FIELD_LIMIT_LOCK:
+                previous = csv.field_size_limit(2**31 - 1)
+                try:
+                    handle.seek(start)
+                    return _parse(handle)
+                finally:
+                    csv.field_size_limit(previous)
+
     if isinstance(source, (str, Path)):
         with _open_tool_source(source) as handle:
-            return _parse(handle)
-    return _parse(source)
+            return parse(handle)
+    return parse(source)
 
 
 def _named(table: pl.DataFrame, aliases: dict, *, legacy: dict, normalise=str.lower) -> pl.DataFrame:

@@ -1,13 +1,17 @@
 """Unit tests for per-genome QC summary output (`annotations/kolach_genome_summary.tsv`)."""
 import csv
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 import warnings
 
 from kolach.run.layout import GENOME_SUMMARY, output_path
 from kolach.run.manifest import output_records
-from kolach.run.summary import CONSENSUS_LEVEL_ORDER, compute_genome_summary, write_genome_summary
+from kolach.run.summary import CONSENSUS_LEVEL_ORDER, write_genome_summary
 
 
 class TestGenomeSummary(unittest.TestCase):
@@ -47,6 +51,35 @@ class TestGenomeSummary(unittest.TestCase):
         self.assertEqual(row["majority"], "0")
         self.assertNotIn("dbcan_genes", row)
         self.assertNotIn("called_kegg_modules", row)
+
+    @unittest.skipUnless(shutil.which("snakemake"), "Snakemake is not installed")
+    def test_summary_workflow_uses_the_supplied_fasta_name(self):
+        fasta = self.root / "actual.faa"
+        fasta.write_text(">g1\nMK\n", encoding="utf-8")
+        alias = self.root / "sample.faa"
+        alias.symlink_to(fasta)
+        metadata = self.root / "metadata.tsv"
+        metadata.write_text("genome\tgroup\nsample\tA\n", encoding="utf-8")
+        out = self.root / "run"
+        annotations = out / "annotations" / "kolach_annotations.tsv"
+        annotations.parent.mkdir(parents=True)
+        annotations.write_text("gene_id\taccepted_ko\tconsensus_level\ng1\tK00001\tsingle_tool\n", encoding="utf-8")
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"protein_fasta": str(alias), "metadata": str(metadata),
+                                      "database_dir": str(self.root / "db"), "output_dir": str(out),
+                                      "databases": ["kofam"]}), encoding="utf-8")
+        src = Path(__file__).resolve().parents[1] / "src"
+        summary = output_path(out, GENOME_SUMMARY)
+        result = subprocess.run(
+            ["snakemake", "-s", str(src / "kolach/workflows/annotate.smk"), "--cores", "1",
+             "--configfile", str(config), "--allowed-rules", "summarize_genomes", "--", str(summary)],
+            cwd=self.root, capture_output=True, text=True,
+            env={**os.environ, "PYTHONPATH": str(src), "XDG_CACHE_HOME": str(self.root / "cache")},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with summary.open(encoding="utf-8", newline="") as handle:
+            row = next(csv.DictReader(handle, delimiter="\t"))
+        self.assertEqual((row["genome"], row["group"]), ("sample", "A"))
 
     def test_multi_genome_summary_with_dbcan_specialisations_and_metadata(self):
         out = self.root / "run_multi"
