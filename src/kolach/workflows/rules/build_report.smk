@@ -19,8 +19,6 @@ REPORT_RESOURCES = [str(path) for path in (TEMPLATE, DAGRE, RULES_DIR / "reactio
 if ADD_SPECIALISATIONS:
     REPORT_TABLES += [combined_output(name) for name in (MODULES_TABLE, PATHWAYS_TABLE, LABELS_TABLE,
                                                          CAZY_TABLE, SPECIALISATION_METADATA, MARKERS_TABLE)]
-if not MULTI_GENOME and config.get("gene_genome_map"):
-    REPORT_TABLES.append(str(Path(config["gene_genome_map"]).expanduser().resolve()))
 _REPORT_METADATA = config.get("metadata")
 _REPORT_METADATA = (str(Path(_REPORT_METADATA).expanduser().resolve())
                     if _REPORT_METADATA not in (None, "", "None") else None)
@@ -36,14 +34,12 @@ rule build_report:
         combined_output(REPORT_FILE)
     params:
         database_dir=str(DB_DIR),
-        gene_genome_map=(str(Path(config["gene_genome_map"]).expanduser().resolve())
-                         if config.get("gene_genome_map") and not MULTI_GENOME else None),
         # One FASTA: the genome --genome-id or the FASTA name gives it (as for specialisation).
         genome_id=None if MULTI_GENOME else str(config.get("genome_id")
                                                 or genome_name(config.get("genome_fasta") or config["protein_fasta"])),
         specialisation=ADD_SPECIALISATIONS,
         metadata=_REPORT_METADATA
     run:
-        build_report(OUTDIR, params.database_dir, output[0], gene_genome_map=params.gene_genome_map,
+        build_report(OUTDIR, params.database_dir, output[0],
                      genome_id=params.genome_id, specialisation=params.specialisation,
                      metadata=params.metadata)

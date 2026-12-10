@@ -10,7 +10,7 @@ from kolach import cli
 from kolach.report import genome_layout as report_genome
 from kolach.report import viewer as report
 from kolach.run.layout import output_path
-from kolach.run.manifest import RUN_MANIFEST, file_record
+from kolach.run.manifest import RUN_MANIFEST
 from tests.test_report import read_payload
 
 ANNOTATION_HEADER = ["gene_id", "accepted_ko", "alternative_kos", "definition", "consensus_level", "evidence"]
@@ -236,24 +236,6 @@ class TestPlotGenomeCli(unittest.TestCase):
             cli.main(["plot-genome", "-a", str(self.run), "-F", str(self.dir / "absent.gff")])
         # The pathway report itself carries no positions.
         self.assertEqual(report.collect_report_data(self.run, None, genome_id="mag")["layout"], {})
-
-    def test_plot_reuses_report_only_run_mapping(self):
-        # The pooled output directory can share its name with one mapped genome.
-        run = self.dir / "a"
-        self.run.rename(run)
-        gff = output_path(run, report_genome.PRODIGAL_GFF)
-        gff.parent.mkdir(parents=True, exist_ok=True)
-        gff.write_text(PRODIGAL_GFF)
-        mapping = self.dir / "genome-map.tsv"
-        write_tsv(mapping, ["gene_id", "genome"], [["ctgA_1", "a"], ["ctgA_2", "a"], ["ctgB_1", "b"]])
-        (run / RUN_MANIFEST).write_text(json.dumps({
-            "inputs": [{"genome": "pooled"}], "settings": {"add_specialisations": False, "add_report": True},
-            "gene_genome_map": file_record(mapping),
-        }))
-        data = read_payload(report.build_genome_plot(run, genomes=["b"]))
-        self.assertEqual(data["genomes"], ["b"])
-        self.assertEqual(data["layout"]["b"]["contigs"], [["ctgB", 5000, 1]])
-        self.assertEqual(set(data["layout"]["b"]["genes"]), {"ctgB_1"})
 
     def test_protein_run_ignores_stale_default_gff(self):
         gff = output_path(self.run, report_genome.PRODIGAL_GFF)

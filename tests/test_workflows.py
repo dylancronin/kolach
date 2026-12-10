@@ -420,7 +420,7 @@ class TestWorkflowDryRun(unittest.TestCase):
         cfg1 = {
             "database_dir": str(self.db), "genome_fasta": str(genome1),
             "output_dir": str(self.dir / "out1"), "databases": ["kofam"], "add_genome_plot": True,
-            "metadata": "None", "gene_genome_map": "",
+            "metadata": "None",
         }
         out1 = self.dry_run("annotate.smk", cfg1)
         self.assertIn("rule build_genome_plot:", out1)
@@ -453,7 +453,9 @@ class TestWorkflowDryRun(unittest.TestCase):
              "--configfile", str(config_path), "--directory", str(self.dir)],
             capture_output=True, text=True, env=env)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("requires genome_fasta", result.stdout + result.stderr)
+        combined_err = result.stdout + result.stderr
+        self.assertIn("add_genome_plot requires nucleotide genome inputs", combined_err)
+        self.assertIn("kolach plot-genome -a <output-dir> -F <genes.gff> [-c <contigs.fna>]", combined_err)
 
     def test_specialisations_require_dbcan(self):
         config_path = self.dir / "config.json"

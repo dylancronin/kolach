@@ -29,12 +29,13 @@ from kolach import package_version
 from kolach.metabolism.modules import MODULE_ID
 from kolach.metabolism.specialise import parse_bool, parse_kos
 from kolach.run.layout import ANNOTATIONS, read_path
+from kolach.run.metadata import load_genome_metadata
 from kolach.utils.tables import (
     check_shape, lookup, parse_distinct, parse_table, raise_first_problem, read_table, repeated_rows, scan_table, strip,
     write_table,
 )
 
-FEATURE_TYPES = ("ko", "pathway", "cazy", "specialisation", "module")
+FEATURE_TYPES = ("ko", "pathway", "cazy", "specialisation", "module", "cazy-substrate")
 UNGROUPED = "UNGROUPED"
 CITATION = ("Shaiber, Willis et al. (2020) Functional and genetic markers of niche partitioning among "
             "enigmatic members of the human oral microbiome. Genome Biology 21:292. "
@@ -203,35 +204,44 @@ def read_groups(path) -> dict[str, str]:
     return dict(zip(genomes, groups))
 
 
-def _read_gene_genome_map(path) -> dict[str, str]:
-    """gene -> genome (both stripped) from a gene_id/genome table; empty or repeated genes are errors."""
-    table = read_table(path)
-    if not {"gene_id", "genome"} <= set(table.columns):
-        raise ValueError("Gene/genome map requires gene_id and genome columns")
-    genes, genomes = strip(table["gene_id"]), strip(table["genome"])
-    raise_first_problem([
-        ((genes == "") | (genomes == ""), lambda row: f"Empty gene ID or genome in gene/genome map {path}"),
-        (~genes.is_first_distinct(), lambda row: f"Gene {genes[row]!r} is listed more than once in {path}"),
-    ])
-    return dict(zip(genes, genomes))
+def read_groups_from_metadata(path, group_column: str) -> dict[str, str]:
+    """genome -> group from a metadata TSV using `group_column` via `load_genome_metadata`.
+
+    Genomes with an empty or '-' value in `group_column` are left ungrouped.
+    """
+    col = (group_column or "").strip()
+    if not col:
+        raise ValueError("--group-column cannot be empty")
+    meta = load_genome_metadata(path, missing_value="")
+    if col not in meta.columns:
+        available = ", ".join(meta.columns) or "(none)"
+        raise ValueError(
+            f"Group column {col!r} not found in metadata file {meta.path}; available columns: {available}"
+        )
+    if not meta.rows:
+        raise ValueError(f"No genomes in metadata file {meta.path}")
+    groups = {
+        genome: record[col]
+        for genome, record in meta.rows.items()
+        if record[col] and record[col] != "-"
+    }
+    if not groups:
+        raise ValueError(f"No non-empty group values in column {col!r} of metadata file {meta.path}")
+    return groups
 
 
-def _annotation_genomes(annotations: pl.DataFrame, header, gene_genome_map, genome_column) -> pl.Series:
+def _annotation_genomes(annotations: pl.DataFrame, header, genome_column) -> pl.Series:
     """The genome of each annotation row (same rules as `specialise.read_annotations`).
 
-    Annotation gene IDs are matched to the map as written (unstripped); a genome
-    column is used as written. Every row needs a gene and a genome, and a
-    genome/gene pair may appear only once.
+    The genome column is used as written. Every row needs a gene and a genome,
+    and a genome/gene pair may appear only once.
     """
     genes = annotations["gene_id"]
-    if gene_genome_map is not None:
-        genomes = lookup(genes, _read_gene_genome_map(gene_genome_map))
-    else:
-        genome_column = genome_column or "genome"
-        if genome_column not in header:
-            raise ValueError(f"Annotation table has no {genome_column!r} column; "
-                             "give --gene-genome-map or --genome-column")
-        genomes = annotations[genome_column]
+    genome_column = genome_column or "genome"
+    if genome_column not in header:
+        raise ValueError(f"Annotation table has no {genome_column!r} column; annotate several genomes together "
+                         "(one FASTA per genome) or give --genome-column")
+    genomes = annotations[genome_column]
     raise_first_problem([
         ((genes == "") | genomes.is_null() | (genomes == ""),
          lambda row: f"Missing gene or genome mapping for {genes[row]!r}"),
@@ -274,18 +284,19 @@ def _first_usable_description(assignments: pl.DataFrame, keys) -> pl.DataFrame:
             .agg(usable.first().fill_null("-")))
 
 
-def read_genome_features(annotation_table, features=("ko",), *, gene_genome_map=None, genome_column=None,
+def read_genome_features(annotation_table, features=("ko",), *, genome_column=None,
                          ko_column="accepted_ko", database_dir=None, metabolic_pathways=None,
-                         modules_table=None) -> dict:
+                         modules_table=None, cazy_substrates_table=None) -> dict:
     """Features per genome: {feature_type: {genome: {feature_id: description}}}.
 
     Every genome in the annotation table is present for every feature type, even
     with no features, so that it counts towards its group's size.
     """
-    found = _read_genome_features(annotation_table, features, gene_genome_map=gene_genome_map,
+    found = _read_genome_features(annotation_table, features,
                                   genome_column=genome_column, ko_column=ko_column,
                                   database_dir=database_dir, metabolic_pathways=metabolic_pathways,
-                                  modules_table=modules_table)
+                                  modules_table=modules_table,
+                                  cazy_substrates_table=cazy_substrates_table)
     result = {}
     for feature_type, presence in found.presence.items():
         by_genome = {genome: {} for genome in found.genomes}
@@ -295,8 +306,9 @@ def read_genome_features(annotation_table, features=("ko",), *, gene_genome_map=
     return result
 
 
-def _read_genome_features(annotation_table, features, *, gene_genome_map, genome_column, ko_column,
-                          database_dir, metabolic_pathways, modules_table) -> GenomeFeatures:
+def _read_genome_features(annotation_table, features, *, genome_column, ko_column,
+                          database_dir, metabolic_pathways, modules_table,
+                          cazy_substrates_table=None) -> GenomeFeatures:
     """Read and validate the annotation table once, then build each requested presence table.
 
     Checks run in the order the original row-by-row reader applied them, so
@@ -309,15 +321,11 @@ def _read_genome_features(annotation_table, features, *, gene_genome_map, genome
     shape = scan_table(annotation_table)
     check_shape(shape, annotation_table)
     header = shape.header
-    if gene_genome_map is not None and genome_column is not None:
-        raise ValueError("Choose a gene/genome map or a genome column, not both")
     if "gene_id" not in header:
         raise ValueError("Annotation table requires a gene_id column")
     # Every record was width-checked above; only the columns these features use are parsed.
     needs_kos = bool({"ko", "pathway"} & set(features))
-    wanted = ["gene_id"]
-    if gene_genome_map is None:
-        wanted.append(genome_column or "genome")
+    wanted = ["gene_id", genome_column or "genome"]
     if needs_kos:
         wanted.append(ko_column)
     if "ko" in features and ko_column == "accepted_ko":
@@ -327,7 +335,7 @@ def _read_genome_features(annotation_table, features, *, gene_genome_map, genome
     annotations = parse_table(annotation_table, shape,
                               columns=[column for column in dict.fromkeys(wanted) if column in header])
 
-    genomes = _annotation_genomes(annotations, header, gene_genome_map, genome_column)
+    genomes = _annotation_genomes(annotations, header, genome_column)
     genome_order = genomes.unique(maintain_order=True).to_list()
     if needs_kos and ko_column not in header:
         raise ValueError(f"Annotation table has no KO column {ko_column!r}")
@@ -373,6 +381,10 @@ def _read_genome_features(annotation_table, features, *, gene_genome_map, genome
         if modules_table is None:
             raise ValueError("The module feature needs a kolach_kegg_modules.tsv table")
         presence["module"] = _module_presence(modules_table, genome_order)
+    if "cazy-substrate" in features:
+        if cazy_substrates_table is None:
+            raise ValueError("The cazy-substrate feature needs a kolach_cazy_substrates.tsv table")
+        presence["cazy-substrate"] = _cazy_substrate_presence(cazy_substrates_table, genome_order)
     return GenomeFeatures(genome_order, {feature: presence[feature] for feature in features})
 
 
@@ -392,14 +404,16 @@ def _pathway_presence(ko_assignments: pl.DataFrame, pathway_map: dict) -> pl.Dat
             .select("genome", feature="pathway", description="name"))
 
 
-def _read_called_rows(table, genome_order, columns: list[str], bool_parser) -> tuple[pl.DataFrame, dict]:
+def _read_called_rows(table, genome_order, columns: list[str], bool_parser,
+                      *, optional_columns: list[str] = ()) -> tuple[pl.DataFrame, dict]:
     """Read and validate a genome-level call table for the annotated genomes."""
     shape = scan_table(table)
     check_shape(shape, table)
     if not set(columns) <= set(shape.header):
         required = ", ".join(columns[:-1]) + " and " + columns[-1]
         raise ValueError(f"{table} needs {required} columns")
-    calls = parse_table(table, shape, columns=columns)
+    present_optional = [column for column in optional_columns if column in shape.header]
+    calls = parse_table(table, shape, columns=columns + present_optional)
     # Rows for genomes outside the annotation table are ignored, including their `called` values.
     calls = calls.filter(pl.col("genome").is_in(genome_order))
     called, errors = parse_distinct(calls["called"], bool_parser)
@@ -416,6 +430,21 @@ def _specialisation_presence(metabolic_pathways, genome_order) -> pl.DataFrame:
     calls, called = _read_called_rows(metabolic_pathways, genome_order, ["genome", "pathway", "called"], parse_bool)
     return (calls.filter(lookup(calls["called"], called, dtype=pl.Boolean))
             .select("genome", feature="pathway", description=pl.lit("-", pl.String))
+            .unique(["genome", "feature"], keep="first", maintain_order=True))
+
+
+def _cazy_substrate_presence(cazy_substrates_table, genome_order) -> pl.DataFrame:
+    """Called CAZy substrates per annotated genome."""
+    calls, called = _read_called_rows(
+        cazy_substrates_table,
+        genome_order,
+        ["genome", "substrate", "called"],
+        parse_bool,
+        optional_columns=["dram2_rules"],
+    )
+    description = pl.col("dram2_rules") if "dram2_rules" in calls.columns else pl.lit("-", pl.String)
+    return (calls.filter(lookup(calls["called"], called, dtype=pl.Boolean))
+            .select("genome", feature="substrate", description=description)
             .unique(["genome", "feature"], keep="first", maintain_order=True))
 
 
@@ -635,7 +664,7 @@ def _file_record(path) -> dict:
 
 
 def resolve_compare_inputs(*, annotation_dir=None, annotation_table=None, features=("ko",),
-                           metabolic_pathways=None, modules_table=None):
+                           metabolic_pathways=None, modules_table=None, cazy_substrates_table=None):
     """Resolve `compare` table paths from `--annotation-dir`, with explicit flags overriding."""
     if annotation_table is None and annotation_dir is None:
         raise ValueError("Provide either annotation_table or annotation_dir")
@@ -656,29 +685,43 @@ def resolve_compare_inputs(*, annotation_dir=None, annotation_table=None, featur
             candidate = read_path(directory, "kolach_kegg_modules.tsv")
             if candidate.is_file():
                 modules_table = candidate
-    return annotation_table, metabolic_pathways, modules_table
+        if cazy_substrates_table is None and "cazy-substrate" in features:
+            candidate = read_path(directory, "kolach_cazy_substrates.tsv")
+            if candidate.is_file():
+                cazy_substrates_table = candidate
+    return annotation_table, metabolic_pathways, modules_table, cazy_substrates_table
 
 
 def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=None, features=("ko",),
-                   gene_genome_map=None, genome_column=None, ko_column="accepted_ko", database_dir=None,
-                   metabolic_pathways=None, modules_table=None, include_ungrouped=False, qlambda=None,
-                   verbose=True) -> dict[str, Path]:
+                   genome_column=None, ko_column="accepted_ko", database_dir=None,
+                   metabolic_pathways=None, modules_table=None, cazy_substrates_table=None,
+                   metadata_file=None, group_column=None,
+                   include_ungrouped=False, qlambda=None, verbose=True) -> dict[str, Path]:
     """Run the enrichment for each feature type and write its tables; returns the written paths."""
     features = list(dict.fromkeys(features))
-    annotation_table, metabolic_pathways, modules_table = resolve_compare_inputs(
+    annotation_table, metabolic_pathways, modules_table, cazy_substrates_table = resolve_compare_inputs(
         annotation_dir=annotation_dir,
         annotation_table=annotation_table,
         features=features,
         metabolic_pathways=metabolic_pathways,
         modules_table=modules_table,
+        cazy_substrates_table=cazy_substrates_table,
     )
     if qlambda is not None and not 0.05 <= qlambda < 1:
         raise ValueError("qlambda must be within [0.05, 1)")
-    groups = read_groups(groups_file)
-    found = _read_genome_features(annotation_table, features, gene_genome_map=gene_genome_map,
+    if groups_file is not None and (metadata_file is not None or group_column is not None):
+        raise ValueError("Provide either --groups or --metadata with --group-column, not both")
+    if groups_file is not None:
+        groups = read_groups(groups_file)
+    elif metadata_file is not None and group_column is not None:
+        groups = read_groups_from_metadata(metadata_file, group_column)
+    else:
+        raise ValueError("Provide either --groups or both --metadata and --group-column")
+    found = _read_genome_features(annotation_table, features,
                                   genome_column=genome_column, ko_column=ko_column,
                                   database_dir=database_dir, metabolic_pathways=metabolic_pathways,
-                                  modules_table=modules_table)
+                                  modules_table=modules_table,
+                                  cazy_substrates_table=cazy_substrates_table)
     assigned, ungrouped = assign_groups(found.genomes, groups, include_ungrouped)
     if verbose and ungrouped and not include_ungrouped:
         print(f"[kolach] {len(ungrouped)} genome(s) without a group are excluded (use --include-ungrouped "
@@ -712,9 +755,10 @@ def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=
 
     group_members = {group: sorted(genome for genome, member_of in assigned.items() if member_of == group)
                      for group in sorted(set(assigned.values()))}
-    inputs = {"annotations": annotation_table, "groups": groups_file, "genome_map": gene_genome_map,
+    inputs = {"annotations": annotation_table, "groups": groups_file, "metadata": metadata_file,
               "metabolic_pathways": metabolic_pathways if "specialisation" in features else None,
               "kegg_modules": modules_table if "module" in features else None,
+              "cazy_substrates": cazy_substrates_table if "cazy-substrate" in features else None,
               "kegg_hierarchy": _hierarchy_path(database_dir) if "pathway" in features else None}
     metadata = {
         "kolach_version": package_version(),
@@ -723,6 +767,7 @@ def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=
         "citation": CITATION,
         "ko_column": ko_column, "genome_column": genome_column, "qlambda": qlambda,
         "include_ungrouped": include_ungrouped,
+        **({"group_column": group_column} if group_column is not None else {}),
         "groups": group_members,
         "excluded_ungrouped_genomes": [] if include_ungrouped else ungrouped,
         "features": summary,

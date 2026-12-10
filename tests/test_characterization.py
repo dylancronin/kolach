@@ -4,6 +4,8 @@ Covers consensus adjudication, multi-tool agreement/conflict, candidate rescue,
 eggNOG multi-KO disambiguation, FASTA ordering, score selection, definition
 resolution, and table exports.
 """
+import bz2
+import gzip
 from pathlib import Path
 import tempfile
 import unittest
@@ -49,23 +51,36 @@ class TestCharacterization(unittest.TestCase):
         self.assertEqual(selected, {"full": ("100.0", "1e-10", "full"), "domain": ("50.0", "1e-05", "domain"),
                                     "missing": ("-", "-", "domain"), "other": ("-", "-", "-")})
 
-    def test_scores_keep_historical_rounding_at_cutoffs(self):
-        # pandas reads this probability as one float below 0.9. Changing its
-        # parser would turn a below-threshold prediction into an accepted KO.
+    def test_scores_use_exact_float_rounding_at_cutoffs(self):
+        # Polars/IEEE-754 exact rounding parses 0.89999999999999999 as 0.9
+        # (passing) and 0.8999999999999999 as one ULP below 0.9 (below threshold),
+        # while 1e-23 parses exactly at the cutoff.
         deepkoala = self._write_tsv("dk.tsv", "name\tpredict_label\tprobability\tthreshold\n"
-                                    "g1\tK00001\t0.89999999999999999\t0.9\n")
+                                    "g1\tK00001\t0.89999999999999999\t0.9\n"
+                                    "g1b\tK00001\t0.8999999999999999\t0.9\n")
         kofam = self._write_tsv("kf.tsv", "gene_id\tko\tbit_score\tthreshold\tscore_type\n"
-                                "g2\tK00002\t0.89999999999999999\t0.9\tfull\n")
+                                "g2\tK00002\t0.89999999999999999\t0.9\tfull\n"
+                                "g2b\tK00002\t0.8999999999999999\t0.9\tfull\n")
         eggnog = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\n"
                                  "g3\tK00003\t0.89999999999999999\t1e-23\n"
+                                 "g3b\tK00003\t0.8999999999999999\t1e-23\n"
                                  "g4\tK00004\t1.0\t1e-23\n")
         result = integrate_annotations(kofam_tsv=kofam, deepkoala_tsv=deepkoala, eggnog_tsv=eggnog,
                                        eggnog_max_evalue=1e-23, eggnog_min_bitscore=0.9)
-        self.assertEqual(result.evidence["original_status"].to_list(),
-                         ["below_threshold", "below_threshold", "below_threshold", "threshold_passing"])
-        self.assertEqual(result.evidence["deepkoala_probability"][0], "0.8999999999999999")
-        self.assertEqual(result.evidence["bit_score"].to_list()[1:3], ["0.8999999999999999"] * 2)
-        self.assertEqual(result.evidence["e_value"].to_list()[2:], ["1e-23", "1e-23"])
+        by_gene = {row["gene_id"]: row for row in result.evidence.iter_rows(named=True)}
+        self.assertEqual(by_gene["g1"]["original_status"], "threshold_passing")
+        self.assertEqual(by_gene["g1"]["deepkoala_probability"], "0.9")
+        self.assertEqual(by_gene["g1b"]["original_status"], "below_threshold")
+        self.assertEqual(by_gene["g1b"]["deepkoala_probability"], "0.8999999999999999")
+        self.assertEqual(by_gene["g2"]["original_status"], "threshold_passing")
+        self.assertEqual(by_gene["g2"]["bit_score"], "0.9")
+        self.assertEqual(by_gene["g2b"]["original_status"], "below_threshold")
+        self.assertEqual(by_gene["g2b"]["bit_score"], "0.8999999999999999")
+        self.assertEqual(by_gene["g3"]["original_status"], "threshold_passing")
+        self.assertEqual(by_gene["g3"]["e_value"], "1e-23")
+        self.assertEqual(by_gene["g3b"]["original_status"], "below_threshold")
+        self.assertEqual(by_gene["g4"]["original_status"], "threshold_passing")
+        self.assertEqual(by_gene["g4"]["e_value"], "1e-23")
 
     def test_integer_score_keeps_every_digit(self):
         eggnog = self._write_tsv("en.tsv", "#query\tkegg_ko\tscore\tevalue\n"
@@ -491,6 +506,68 @@ class TestCharacterization(unittest.TestCase):
         for col in ("eggnog_pfams", "eggnog_cog_category", "eggnog_ec", "eggnog_preferred_name"):
             self.assertIn(col, no_en.summary.columns)
             self.assertEqual(no_en.summary[col].to_list(), ["-", "-", "-"])
+
+    def test_irregular_tool_tables_and_numeric_edge_cases(self):
+        # Short rows padded, space-only lines skipped, NA tokens treated as missing,
+        # overflowing literals (1e400) treated as missing, signed zero preserved.
+        kf = self.tmp / "irregular_kf.tsv"
+        kf.write_text(
+            "\ufeffgene_id\tko\tassignment\tscore_type\tbit_score\tthreshold\te_value\n"
+            "g1\tK00001\tNA\tfull\t-0.0\t-1\t0\n"
+            "   \n"
+            "g2\tK00002\tthreshold\tfull\t1e400\t100\tinf\n"
+            "g3\tK00003\n",
+            encoding="utf-8",
+        )
+        res = integrate_annotations(kofam_tsv=kf)
+        ev = {row["gene_id"]: row for row in res.evidence.iter_rows(named=True)}
+        self.assertEqual(ev["g1"]["bit_score"], "-0.0")
+        self.assertEqual(ev["g1"]["original_status"], "threshold_passing")
+        self.assertEqual(ev["g2"]["bit_score"], "-")
+        self.assertEqual(ev["g2"]["e_value"], "inf")
+        self.assertEqual(ev["g3"]["original_status"], "unknown")
+
+        # Wider first row shifts leading fields into an implicit index; wider later row raises.
+        wide_first = self._write_tsv(
+            "wide_first.tsv",
+            "gene_id\tko\tbit_score\tthreshold\n"
+            "idx1\tg1\tK00001\t200\t100\n"
+            "idx2\tg2\tK00002\n",
+        )
+        wf_res = integrate_annotations(kofam_tsv=wide_first)
+        self.assertEqual(wf_res.summary["gene_id"].to_list(), ["g1", "g2"])
+
+        wide_later = self._write_tsv(
+            "wide_later.tsv",
+            "gene_id\tko\tbit_score\tthreshold\n"
+            "g1\tK00001\t200\t100\n"
+            "g2\tK00002\t1\t2\t3\n",
+        )
+        with self.assertRaises(ValueError):
+            integrate_annotations(kofam_tsv=wide_later)
+
+        # Unterminated quote raises ValueError.
+        bad_quote = self.tmp / "bad_quote.tsv"
+        bad_quote.write_text('gene_id\tko\tdefinition\ng1\tK00001\t"open\ng2\tK00002\tx\n', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            integrate_annotations(kofam_tsv=bad_quote)
+
+        # Duplicate column names: suffixed for KOfam, rejected for eggNOG.
+        dup_kf = self._write_tsv("dup_kf.tsv", "gene_id\tko\tko\tthreshold\ng1\tK00001\tK00002\t100\n")
+        self.assertEqual(integrate_annotations(kofam_tsv=dup_kf).evidence["ko"].to_list(), ["K00001"])
+        dup_en = self._write_tsv("dup_en.tsv", "#query\tscore\tevalue\tKEGG_ko\tquery\ng1\t200\t1e-30\tK00001\tq\n")
+        with self.assertRaises(ValueError):
+            integrate_annotations(eggnog_tsv=dup_en)
+
+        # Compression inference (.bz2 and .gz).
+        bz2_kf = self.tmp / "kf.tsv.bz2"
+        with bz2.open(bz2_kf, "wt", encoding="utf-8") as stream:
+            stream.write("gene_id\tko\tassignment\ng1\tK00001\tthreshold\n")
+        self.assertEqual(integrate_annotations(kofam_tsv=bz2_kf).summary["accepted_ko"].to_list(), ["K00001"])
+        gz_dk = self.tmp / "dk.tsv.gz"
+        with gzip.open(gz_dk, "wt", encoding="utf-8") as stream:
+            stream.write("name\tpredict_label\ng1\tK00002\n")
+        self.assertEqual(integrate_annotations(deepkoala_tsv=gz_dk).summary["accepted_ko"].to_list(), ["K00002"])
 
 
 if __name__ == "__main__":

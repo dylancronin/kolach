@@ -15,7 +15,7 @@ from scipy.stats import chi2_contingency
 from kolach import cli
 from kolach.analysis.compare import (
     UNGROUPED, assign_groups, compare_groups, kegg_pathways, occurrence_rows, r_seq, rao_score_test,
-    read_genome_features, read_groups, smoothing_spline_df, storey_qvalues,
+    read_genome_features, read_groups, read_groups_from_metadata, smoothing_spline_df, storey_qvalues,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "compare_qvalue_reference.json"
@@ -158,21 +158,17 @@ class TestInputs(unittest.TestCase):
                                              "ko00020": "Citrate cycle (TCA cycle)"})
         self.assertNotIn("K05559", mapping)
 
-    def test_gene_genome_map(self):
+    def test_genome_column(self):
+        # Genomes come from the annotation table's genome column: one FASTA per genome, no gene-genome map.
         table = write_tsv(self.tmp / "nogenome.tsv", ["gene_id", "accepted_ko"], [["g1", "K00844"], ["g2", "-"]])
-        genome_map = write_tsv(self.tmp / "map.tsv", ["gene_id", "genome"], [["g1", "X"], ["g2", "Y"]])
-        features = read_genome_features(table, gene_genome_map=genome_map)
-        self.assertEqual(features["ko"], {"X": {"K00844": "-"}, "Y": {}})
-        with self.assertRaisesRegex(ValueError, "genome"):
+        with self.assertRaisesRegex(ValueError, "no 'genome' column"):
             read_genome_features(table)
-        duplicate = write_tsv(self.tmp / "dup.tsv", ["gene_id", "genome"], [["g1", "X"], ["g1", "Y"], ["g2", "Y"]])
-        with self.assertRaisesRegex(ValueError, "'g1' is listed more than once"):
-            read_genome_features(table, gene_genome_map=duplicate)
         column = write_tsv(self.tmp / "column.tsv", ["gene_id", "bin", "accepted_ko"], [["g1", "X", "K00844"]])
         self.assertEqual(read_genome_features(column, genome_column="bin")["ko"], {"X": {"K00844": "-"}})
-        partial = write_tsv(self.tmp / "partial.tsv", ["gene_id", "genome"], [["g1", "X"]])
+        empty = write_tsv(self.tmp / "empty.tsv", ["gene_id", "genome", "accepted_ko"],
+                          [["g1", "X", "K00844"], ["g2", "", "-"]])
         with self.assertRaisesRegex(ValueError, "Missing gene or genome"):
-            read_genome_features(table, gene_genome_map=partial)
+            read_genome_features(empty)
 
     def test_input_errors(self):
         with self.assertRaisesRegex(ValueError, "dbcan_id"):
@@ -223,6 +219,48 @@ class TestInputs(unittest.TestCase):
             read_genome_features(self.table, ("module",), modules_table=modules)
         with self.assertRaisesRegex(ValueError, "needs a kolach_kegg_modules.tsv"):
             read_genome_features(self.table, ("module",))
+
+    def test_cazy_substrate_features(self):
+        columns = ["genome", "substrate", "dram2_rules", "called"]
+        rows = [
+            [genome, sub, rule, "True" if (sub == "CAZy-Cellulose" and genome.startswith("A")) or sub == "CAZy-Chitin" else "False"]
+            for genome in ("A1", "A2", "B1", "B2", "C1")
+            for sub, rule in (("CAZy-Cellulose", "Cellulose"), ("CAZy-Chitin", "Chitin"))
+        ]
+        table = write_tsv(self.tmp / "cazy_substrates.tsv", columns, rows + [["other", "CAZy-Pectin", "Pectin", "invalid"]])
+        features = read_genome_features(self.table, ("cazy-substrate",), cazy_substrates_table=table)
+        self.assertEqual(features["cazy-substrate"]["A1"], {"CAZy-Cellulose": "Cellulose", "CAZy-Chitin": "Chitin"})
+        self.assertEqual(features["cazy-substrate"]["B1"], {"CAZy-Chitin": "Chitin"})
+        # Minimal 3-column table (without dram2_rules) defaults description to "-".
+        minimal = write_tsv(self.tmp / "cazy_minimal.tsv", ["genome", "substrate", "called"],
+                            [[genome, "CAZy-Cellulose", "True" if genome == "A1" else "False"]
+                             for genome in ("A1", "A2", "B1", "B2", "C1")])
+        min_features = read_genome_features(self.table, ("cazy-substrate",), cazy_substrates_table=minimal)
+        self.assertEqual(min_features["cazy-substrate"]["A1"], {"CAZy-Cellulose": "-"})
+        self.assertEqual(min_features["cazy-substrate"]["B1"], {})
+        # Missing genome or missing table fails cleanly.
+        partial = write_tsv(self.tmp / "cazy_partial.tsv", ["genome", "substrate", "called"], [["A1", "CAZy-Cellulose", "True"]])
+        with self.assertRaisesRegex(ValueError, "no rows"):
+            read_genome_features(self.table, ("cazy-substrate",), cazy_substrates_table=partial)
+        with self.assertRaisesRegex(ValueError, "needs a kolach_cazy_substrates.tsv"):
+            read_genome_features(self.table, ("cazy-substrate",))
+
+    def test_read_groups_from_metadata(self):
+        meta = write_tsv(self.tmp / "meta.tsv", ["genome", "habitat", "completeness"], [
+            ["A1", "soil", "99.1"],
+            ["A2", "soil", "95.0"],
+            ["B1", "marine", "92.3"],
+            ["B2", "-", "88.0"],
+            ["C1", "", "90.0"],
+        ])
+        self.assertEqual(read_groups_from_metadata(meta, "habitat"), {"A1": "soil", "A2": "soil", "B1": "marine"})
+        with self.assertRaisesRegex(ValueError, "not found in metadata"):
+            read_groups_from_metadata(meta, "nonexistent")
+        with self.assertRaisesRegex(ValueError, "cannot be empty"):
+            read_groups_from_metadata(meta, "   ")
+        all_empty = write_tsv(self.tmp / "empty_col.tsv", ["genome", "habitat"], [["A1", ""], ["A2", "-"]])
+        with self.assertRaisesRegex(ValueError, "No non-empty group values"):
+            read_groups_from_metadata(all_empty, "habitat")
 
     def test_assign_groups(self):
         genomes = ["A1", "A2", "B1", "B2", "C1"]
@@ -473,6 +511,111 @@ class TestCompareCommand(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("--annotation-dir not found", err)
+
+    def test_cazy_substrate_comparison_end_to_end(self):
+        run_dir = self.tmp / "cazy_run"
+        (run_dir / "annotations").mkdir(parents=True)
+        (run_dir / "metabolism").mkdir(parents=True)
+        (run_dir / "annotations" / "kolach_annotations.tsv").write_text(
+            self.table.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        all_genomes = [f"G{i}" for i in range(20)]
+        columns = ["genome", "substrate", "dram2_rules", "counts_toward_guild", "called"]
+        rows = []
+        for index, genome in enumerate(all_genomes):
+            rows.extend([
+                [genome, "CAZy-Cellulose", "Cellulose", "True", str(index < 10)],
+                [genome, "CAZy-Pectin", "Pectin", "True", str(10 <= index < 15)],
+                [genome, "CAZy-Chitin", "Chitin", "True", str(index % 5 == 0)],
+            ])
+        substrates = write_tsv(run_dir / "metabolism" / "kolach_cazy_substrates.tsv", columns, rows)
+
+        # Auto-discovery from --annotation-dir.
+        out = self.tmp / "out_cazy_sub"
+        code, err = self.run_cli(
+            "compare", "-d", str(run_dir), "-g", str(self.groups), "-o", str(out),
+            "-f", "cazy-substrate",
+        )
+        self.assertEqual(code, 0, err)
+        occ = {row["feature"]: row for row in read_tsv(out / "kolach_compare_cazy-substrate_occurrence.tsv")}
+        self.assertEqual(occ["CAZy-Cellulose"]["description"], "Cellulose")
+        self.assertEqual(occ["CAZy-Cellulose"]["associated_groups"], "x")
+        self.assertEqual((occ["CAZy-Cellulose"]["p_x"], occ["CAZy-Cellulose"]["p_y"]), ("1.0", "0.0"))
+        enr = read_tsv(out / "kolach_compare_cazy-substrate_enrichment.tsv")
+        self.assertEqual(enr[0]["feature"], "CAZy-Cellulose")
+        self.assertAlmostEqual(float(enr[0]["enrichment_score"]), 20.0)
+        metadata = json.loads((out / "kolach_compare_metadata.json").read_text())
+        self.assertEqual(
+            metadata["inputs"]["cazy_substrates"],
+            {"path": str(substrates), "sha256": hashlib.sha256(substrates.read_bytes()).hexdigest()},
+        )
+
+        # Explicit override via -C/--cazy-substrates-table.
+        override = write_tsv(
+            self.tmp / "override_cazy.tsv",
+            ["genome", "substrate", "called"],
+            [[g, sub, "True" if (sub == "CAZy-Alginate" and int(g[1:]) < 10) or sub == "CAZy-Ulvan" else "False"]
+             for g in all_genomes for sub in ("CAZy-Alginate", "CAZy-Ulvan")],
+        )
+        out_override = self.tmp / "out_cazy_override"
+        code, err = self.run_cli(
+            "compare", "-d", str(run_dir), "-C", str(override), "-g", str(self.groups),
+            "-o", str(out_override), "-f", "cazy-substrate",
+        )
+        self.assertEqual(code, 0, err)
+        rows = read_tsv(out_override / "kolach_compare_cazy-substrate_enrichment.tsv")
+        self.assertEqual({row["feature"] for row in rows}, {"CAZy-Alginate", "CAZy-Ulvan"})
+
+        # Missing table fails cleanly.
+        code, err = self.run_cli(
+            "compare", "-a", str(self.table), "-g", str(self.groups),
+            "-o", str(self.tmp / "out_cazy_missing"), "-f", "cazy-substrate",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--cazy-substrates-table", err)
+
+    def test_compare_metadata_and_group_column_end_to_end(self):
+        meta = write_tsv(
+            self.tmp / "metadata.tsv",
+            ["genome", "habitat", "completeness"],
+            [[f"G{i}", "x" if i < 10 else "y", f"{90 + i % 10}"] for i in range(20)],
+        )
+        out_groups = self.tmp / "out_via_groups"
+        out_meta = self.tmp / "out_via_meta"
+        code1, err1 = self.run_cli("compare", "-a", str(self.table), "-g", str(self.groups), "-o", str(out_groups))
+        self.assertEqual(code1, 0, err1)
+        code2, err2 = self.run_cli(
+            "compare", "-a", str(self.table), "-z", str(meta), "-l", "habitat", "-o", str(out_meta)
+        )
+        self.assertEqual(code2, 0, err2)
+        # Exact parity with --groups for both occurrence and enrichment tables.
+        self.assertEqual(
+            (out_groups / "kolach_compare_ko_occurrence.tsv").read_bytes(),
+            (out_meta / "kolach_compare_ko_occurrence.tsv").read_bytes(),
+        )
+        self.assertEqual(
+            (out_groups / "kolach_compare_ko_enrichment.tsv").read_bytes(),
+            (out_meta / "kolach_compare_ko_enrichment.tsv").read_bytes(),
+        )
+        md = json.loads((out_meta / "kolach_compare_metadata.json").read_text())
+        self.assertEqual(md["group_column"], "habitat")
+        self.assertIn("metadata", md["inputs"])
+        self.assertNotIn("groups", md["inputs"])
+
+        # CLI validation: must give either --groups OR both --metadata and --group-column, not both.
+        for bad in (
+            ["compare", "-a", str(self.table), "-o", str(self.tmp / "bad1")],
+            ["compare", "-a", str(self.table), "-z", str(meta), "-o", str(self.tmp / "bad2")],
+            ["compare", "-a", str(self.table), "-l", "habitat", "-o", str(self.tmp / "bad3")],
+            ["compare", "-a", str(self.table), "-g", str(self.groups), "-z", str(meta), "-l", "habitat",
+             "-o", str(self.tmp / "bad4")],
+            ["compare", "-a", str(self.table), "-g", str(self.groups), "-z", str(meta),
+             "-o", str(self.tmp / "bad5")],
+        ):
+            with self.subTest(bad=bad):
+                code, err = self.run_cli(*bad)
+                self.assertEqual(code, 2, err)
+                self.assertIn("--groups", err)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,9 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -15,6 +18,9 @@ from urllib.error import HTTPError, URLError
 
 from kolach.methods import kofam
 from kolach.utils import download
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+DOWNLOAD_SMK = SRC / "kolach" / "workflows" / "download.smk"
 
 
 def _http_error(code: int, headers: dict | None = None) -> HTTPError:
@@ -158,6 +164,108 @@ class TestDownloadRetry(unittest.TestCase):
         manifest = json.loads((kofam_dir / "manifest.json").read_text())
         self.assertEqual(manifest["downloads"]["ko_list.gz"]["sha256"], hashlib.sha256(ko_list_bytes).hexdigest())
         self.assertEqual(manifest["downloads"]["profiles.tar.gz"]["sha256"], hashlib.sha256(tar_bytes).hexdigest())
+
+
+class TestDownloadEggnogMmseqs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_download_smk(self, config: dict, *, dry_run: bool = True, extra_env: dict | None = None,
+                          targets: list[str] | None = None):
+        cfg = self.root / "config.json"
+        cfg.write_text(json.dumps(config), encoding="utf-8")
+        cmd = ["snakemake", "-s", str(DOWNLOAD_SMK), "--cores", "1", "--configfile", str(cfg)]
+        if dry_run:
+            cmd.append("-n")
+        if targets:
+            cmd.extend(["--", *targets])
+        env = {**os.environ, "PYTHONPATH": str(SRC), "XDG_CACHE_HOME": str(self.root / "cache")}
+        if env.get("PYTHONUSERBASE"):
+            env["PYTHONUSERBASE"] = str(Path(env["PYTHONUSERBASE"]).resolve())
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, env=env)
+
+    def test_download_smk_schedules_mmseqs_only_when_requested(self):
+        db = self.root / "db_default"
+        res = self._run_download_smk({"database_dir": str(db), "databases": ["eggnog"]})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        output = res.stdout + res.stderr
+        self.assertIn("download_eggnog", output)
+        self.assertNotIn("download_eggnog_mmseqs", output)
+
+        db_mmseqs = self.root / "db_mmseqs"
+        res = self._run_download_smk({"database_dir": str(db_mmseqs), "databases": ["eggnog"], "eggnog_mmseqs": True})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        output = res.stdout + res.stderr
+        self.assertIn("rule download_eggnog:", output)
+        self.assertIn("rule download_eggnog_mmseqs:", output)
+
+        # Existing DIAMOND-only download: only download_eggnog_mmseqs should run.
+        (db_mmseqs / "eggnog").mkdir(parents=True)
+        (db_mmseqs / "eggnog" / ".download_complete").touch()
+        res = self._run_download_smk({"database_dir": str(db_mmseqs), "databases": ["eggnog"], "eggnog_mmseqs": True})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        output = res.stdout + res.stderr
+        self.assertNotIn("rule download_eggnog:", output)
+        self.assertIn("rule download_eggnog_mmseqs:", output)
+
+    def test_download_eggnog_mmseqs_passes_flags_and_verifies_files(self):
+        db = self.root / "db_exec"
+        eggnog_dir = db / "eggnog"
+        eggnog_dir.mkdir(parents=True)
+        (eggnog_dir / ".download_complete").touch()
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        args_log = self.root / "args.json"
+        script = fake_bin / "download_eggnog_data.py"
+
+        # First: simulate upstream silently skipping MMseqs2 download -> rule must fail.
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"open({str(args_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        env = {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+        marker = str(eggnog_dir / ".mmseqs_download_complete")
+        failed = self._run_download_smk(
+            {"database_dir": str(db), "databases": ["eggnog"], "eggnog_mmseqs": True},
+            dry_run=False, extra_env=env, targets=[marker],
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("MMseqs2 database was not found", failed.stdout + failed.stderr)
+        self.assertFalse((eggnog_dir / ".mmseqs_download_complete").exists())
+        recorded_args = json.loads(args_log.read_text(encoding="utf-8"))
+        self.assertIn("-D", recorded_args)
+        self.assertIn("-M", recorded_args)
+        self.assertIn("--release", recorded_args)
+
+        # Second: create the expected MMseqs2 files -> rule succeeds and writes marker.
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"open({str(args_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+            "data_dir = Path(sys.argv[sys.argv.index('--data_dir') + 1])\n"
+            "mmseqs_dir = data_dir / 'mmseqs'\n"
+            "mmseqs_dir.mkdir(parents=True, exist_ok=True)\n"
+            "for suffix in ('', '.index', '.dbtype', '_h', '_h.index', '_h.dbtype'):\n"
+            "    (mmseqs_dir / f'mmseqs.db{suffix}').write_bytes(b'ok')\n",
+            encoding="utf-8",
+        )
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        ok = self._run_download_smk(
+            {"database_dir": str(db), "databases": ["eggnog"], "eggnog_mmseqs": True},
+            dry_run=False, extra_env=env, targets=[marker],
+        )
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertTrue((eggnog_dir / ".mmseqs_download_complete").is_file())
 
 
 if __name__ == "__main__":

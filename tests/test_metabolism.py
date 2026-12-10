@@ -346,10 +346,9 @@ class TestInputsAndOutputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_annotations(table)
 
-    def test_unannotated_and_inventory_only_genomes(self):
-        table = self.write("a.tsv", "gene_id\taccepted_ko\ng1\t-\n")
-        mapping = self.write("map.tsv", "gene_id\tgenome\ng1\tMAG1\ng2\tMAG2\n")
-        paths = specialise(table, self.tmp / "out", gene_genome_map=mapping)
+    def test_unannotated_genomes(self):
+        table = self.write("a.tsv", "gene_id\taccepted_ko\tgenome\ng1\t-\tMAG1\ng2\t-\tMAG2\n")
+        paths = specialise(table, self.tmp / "out", genome_column="genome")
         self.assertEqual(list(read_product(paths["product"])[1]), ["MAG1", "MAG2"])
         empty = self.write("empty.tsv", "gene_id\taccepted_ko\n")
         paths = specialise(empty, self.tmp / "empty", genome_id="MAG")
@@ -364,12 +363,6 @@ class TestInputsAndOutputs(unittest.TestCase):
         for text in cases:
             with self.subTest(text=text), self.assertRaises(ValueError):
                 read_annotations(self.write("a.tsv", text))
-
-    def test_mapping_checks(self):
-        table = self.write("a.tsv", "gene_id\taccepted_ko\ng1\t-\n")
-        for text in ["gene_id\tgenome\ng2\tMAG\n", "gene_id\tgenome\ng1\tMAG\ng1\tOTHER\n"]:
-            with self.subTest(text=text), self.assertRaises(ValueError):
-                read_annotations(table, gene_genome_map=self.write("map.tsv", text))
 
     def test_markers_replace_parent_and_avoid_reverse_dsr_substring_bug(self):
         genomes = {"MAG": {"g1": {"K10944"}, "g2": {"K11180"}}}
@@ -470,13 +463,6 @@ class TestInputsAndOutputs(unittest.TestCase):
         self.assertNotEqual(assessment["specialisation_cazy_signature_only"], "generalist")
         self.assertIn("dbcan", paths["assessment"].read_text())
         self.assertTrue(paths["cazy"].is_file())
-        # A genome present only in the gene/genome map is assessed with no evidence.
-        mapping = self.write("map.tsv", "gene_id\tgenome\n" + "".join(
-            f"{row.split(chr(9))[0]}\tMAG\n" for row in rows) + "ghost\tEMPTY\n")
-        paths = specialise(table, self.tmp / "mapped", gene_genome_map=mapping, cazy_from_dbcan=True)
-        _, product = read_product(paths["product"])
-        self.assertEqual(sorted(product), ["EMPTY", "MAG"])
-        self.assertFalse(any(product["EMPTY"].values()))
         with self.assertRaisesRegex(ValueError, "dbcan_family_ec"):
             specialise(self.write("b.tsv", "gene_id\taccepted_ko\ng1\t-\n"), self.tmp / "b",
                        genome_id="MAG", cazy_from_dbcan=True)
@@ -601,6 +587,13 @@ class TestInputsAndOutputs(unittest.TestCase):
         self.assertEqual(set(multi_product), {"A", "B"})
         self.assertTrue(multi_product["A"]["CAZy-Starch_glycogen"])
         self.assertFalse(multi_product["B"]["CAZy-Starch_glycogen"])
+        # Without recorded metadata, the combined table's genome column still splits the genomes.
+        multi_meta.unlink()
+        no_meta_rerun = self.tmp / "multi_rerun_no_meta"
+        with patch.object(sys, "argv", ["kolach", "specialise", "--annotation-dir", str(multi),
+                                        "--output-dir", str(no_meta_rerun)]), patch("sys.stdout", new_callable=io.StringIO):
+            main()
+        self.assertEqual(set(read_product(no_meta_rerun / "kolach_product_refined.tsv")[1]), {"A", "B"})
         for argv in [["kolach", "annotate", "--protein-fasta", "a.faa", "--database-dir", "db", "--genome-id", "X"],
                      ["kolach", "annotate", "--protein-fasta", "a.faa", "--database-dir", "db",
                       "--add-specialisations", "--markers", "m.tsv"],
@@ -611,16 +604,6 @@ class TestInputsAndOutputs(unittest.TestCase):
                     patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
                 main()
             self.assertEqual(error.exception.code, 2)
-
-    def test_gene_genome_map_checked_before_searches(self):
-        from kolach.cli import check_gene_genome_map
-        mapping = self.write("map.tsv", "gene_id\tgenome\ng1\tA\n")
-        check_gene_genome_map(mapping, ["g1"])
-        with self.assertRaisesRegex(ValueError, "no genome"):
-            check_gene_genome_map(mapping, ["g1", "g2"])
-        for text in ["gene_id\tgenome\ng1\tA\ng1\tB\n", "gene_id\tgenome\n\tA\ng1\tA\n"]:
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "duplicate"):
-                check_gene_genome_map(self.write("bad.tsv", text), ["g1"])
 
     def test_annotate_config_for_specialisations(self):
         from kolach.cli import annotate_config, build_parser
@@ -636,10 +619,6 @@ class TestInputsAndOutputs(unittest.TestCase):
         # The JSON config file keeps the ID a string.
         self.assertEqual(json.loads(json.dumps(config))["genome_id"], "001")
         self.assertEqual(config["databases"], ["dbcan", "kofam"])
-        config = annotate_config(parse(["annotate", "--protein-fasta", "a.faa", "--database-dir", "db",
-                                        "--add-specialisations", "--gene-genome-map", "map.tsv"]))
-        self.assertNotIn("genome_id", config)
-        self.assertEqual(config["gene_genome_map"], "map.tsv")
         self.assertNotIn("genome_id", annotate_config(parse(["annotate", "--protein-fasta", "a.faa",
                                                              "--database-dir", "db"])))
 

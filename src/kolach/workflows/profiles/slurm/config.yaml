@@ -18,12 +18,15 @@ set-threads:
   annotate_graftm: 4
   download_kofam: 1
   download_eggnog: 1
+  download_eggnog_mmseqs: 1
   download_deepkoala: 1
   download_dbcan: 1
   download_graftm: 1
 
 set-resources:
   predict_genes:
+    # pyrodigal holds every contig and its predictions in memory (~12 bytes/bp):
+    # 32 GB covers assemblies up to ~2.7 Gbp; at 4 GB per CPU it costs 8 CPUs anyway.
     mem_mb: 32000
     runtime: 120
   annotate_kofam:
@@ -45,6 +48,9 @@ set-resources:
     mem_mb: 8000
     runtime: 720
   download_eggnog:
+    mem_mb: 16000
+    runtime: 720
+  download_eggnog_mmseqs:
     mem_mb: 16000
     runtime: 720
   download_deepkoala:

@@ -186,40 +186,32 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
 
 def _specialisation_groups_match(input_dir, genome_of, metadata, marker_sources):
     """Check the grouping that produced the tables against the grouping being displayed."""
-    recorded = (metadata.get("inputs") or {}).get("genome_map") or {}
     if metadata.get("genome_column"):
         column = metadata["genome_column"]
         return genome_of == {row["gene_id"]: row.get(column)
                              for row in _rows(read_path(input_dir, ANNOTATIONS), ["gene_id", column])}
-    if recorded.get("path"):
-        path = Path(recorded["path"])
-    elif metadata.get("genome_id"):
-        return set(genome_of.values()) == {str(metadata["genome_id"])}
-    else:
-        return True
-    if not path.is_file() or (recorded.get("sha256") and sha256(path) != recorded["sha256"]):
+    if ((metadata.get("inputs") or {}).get("genome_map") or {}).get("path"):
+        # Tables grouped by a gene-genome map (no longer supported) are not shown.
         return False
-    grouping = {row["gene_id"]: row["genome"] for row in _rows(path, ["gene_id", "genome"])}
-    return all(grouping.get(gene) == genome for gene, genome in genome_of.items())
+    if metadata.get("genome_id"):
+        return set(genome_of.values()) == {str(metadata["genome_id"])}
+    return True
 
 
-def gene_genomes(input_dir: Path, gene_ids, modules_rows, metadata, gene_genome_map=None,
-                 genome_id=None, *, manifest=None) -> dict[str, str]:
-    """Genome of every gene, using caller overrides followed by recorded assignments."""
+def gene_genomes(input_dir: Path, gene_ids, modules_rows, metadata, genome_id=None, *,
+                 manifest=None) -> dict[str, str]:
+    """Genome of every gene: the caller's genome, else the recorded one, else the embedded genome column.
+
+    Each input FASTA is one genome, so a run without a `genome` column holds one genome.
+    """
     if not gene_ids:
         return {}
     manifest = _json_object(input_dir / RUN_MANIFEST) if manifest is None else manifest
     settings = manifest.get("settings") or {}
     inputs = manifest.get("inputs") or []
     recorded_name = inputs[0].get("genome") if len(inputs) == 1 and isinstance(inputs[0], dict) else None
-    recorded_map = manifest.get("gene_genome_map") or {}
-    map_path = Path(gene_genome_map).expanduser() if gene_genome_map else None
-    digest = None
-    if map_path is None and not genome_id:
-        if recorded_map.get("path") or settings.get("gene_genome_map"):
-            map_path = Path(recorded_map.get("path") or settings["gene_genome_map"]).expanduser()
-            digest = recorded_map.get("sha256")
-        elif settings.get("genome_id"):
+    if not genome_id:
+        if settings.get("genome_id"):
             genome_id = settings["genome_id"]
         else:
             annotations_path = read_path(input_dir, ANNOTATIONS)
@@ -230,21 +222,6 @@ def gene_genomes(input_dir: Path, gene_ids, modules_rows, metadata, gene_genome_
                     unmapped = [gene for gene in gene_ids if not mapping.get(gene)]
                     if not unmapped:
                         return {gene: mapping[gene] for gene in gene_ids}
-            recorded = ((metadata.get("inputs") or {}).get("genome_map") or {}).get("path")
-            if recorded:
-                map_path = Path(recorded)
-    if map_path is not None:
-        if not map_path.is_file():
-            raise FileNotFoundError(f"gene-genome map {map_path} not found")
-        if digest and sha256(map_path) != digest:
-            raise ValueError(f"Recorded gene-genome map {map_path} has changed. "
-                             "Pass --gene-genome-map explicitly to use the current map.")
-        mapping = {row["gene_id"]: row["genome"] for row in _rows(map_path, ["gene_id", "genome"])}
-        unmapped = [gene for gene in gene_ids if gene not in mapping]
-        if unmapped:
-            raise ValueError(f"{len(unmapped)} gene(s) of kolach_annotations.tsv are missing from {map_path}, "
-                             f"e.g. {unmapped[:3]}")
-        return {gene: mapping[gene] for gene in gene_ids}
     names = {row["genome"] for row in modules_rows if row.get("genome")}
     if genome_id:
         name = str(genome_id)
@@ -749,7 +726,7 @@ def diagnostics_data(gene_rows: dict, genome_of: dict, genome_names: list, tool_
 # ---------------------------------------------------------------------------
 
 def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_cache=None, genomes=None,
-                        gene_genome_map=None, genome_id=None, specialisation=None, layout=False, gffs=None,
+                        genome_id=None, specialisation=None, layout=False, gffs=None,
                         contigs=None, compare_dir=None, metadata=None) -> dict:
     """Everything the viewer embeds, as one JSON-serialisable dict.
 
@@ -776,8 +753,7 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
     gene_ids = [row["gene_id"] for row in annotations]
     use, spec_metadata, marker_sources = _specialisation_sources(input_dir, manifest, specialisation, gene_ids)
     modules_rows = _rows(modules_path) if use and modules_path.is_file() else []
-    genome_of = gene_genomes(input_dir, gene_ids, modules_rows, spec_metadata,
-                             gene_genome_map, genome_id, manifest=manifest)
+    genome_of = gene_genomes(input_dir, gene_ids, modules_rows, spec_metadata, genome_id, manifest=manifest)
     if use and not _specialisation_groups_match(input_dir, genome_of, spec_metadata, marker_sources):
         use, spec_metadata, modules_rows, marker_sources = False, {}, [], []
     genome_names = list(dict.fromkeys(genome_of.values()))
@@ -999,7 +975,7 @@ def render_report(data: dict, output) -> Path:
 
 
 def build_report(input_dir, database_dir=None, output=None, *, genomes=None, maps_cache=None,
-                 gene_genome_map=None, genome_id=None, specialisation=None, compare_dir=None,
+                 genome_id=None, specialisation=None, compare_dir=None,
                  metadata=None) -> Path:
     """Write `kolach_pathways.html` for a finished `kolach annotate` output directory."""
     input_dir = Path(input_dir).expanduser()
@@ -1015,12 +991,12 @@ def build_report(input_dir, database_dir=None, output=None, *, genomes=None, map
     hierarchy = (database_dir or maps_cache.parent) / "ko00001.json"
     modules_cache = (database_dir or maps_cache.parent) / "kegg_modules.json"
     data = collect_report_data(input_dir, maps_cache, hierarchy_json=hierarchy, modules_cache=modules_cache,
-                               genomes=genomes, gene_genome_map=gene_genome_map, genome_id=genome_id,
+                               genomes=genomes, genome_id=genome_id,
                                specialisation=specialisation, compare_dir=compare_dir, metadata=metadata)
     return render_report(data, Path(output) if output else output_path(input_dir, REPORT_FILE))
 
 
-def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None, gene_genome_map=None,
+def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None,
                       genome_id=None, gffs=None, contigs=None, specialisation=None, metadata=None) -> Path:
     """Write `kolach_genome_plot.html`: the circular genome plot of a finished annotate run.
 
@@ -1037,7 +1013,7 @@ def build_genome_plot(input_dir, database_dir=None, output=None, *, genomes=None
     if hierarchy is not None and not hierarchy.is_file():
         raise FileNotFoundError(f"{hierarchy} not found; run `kolach download` or omit --database-dir")
     data = collect_report_data(input_dir, None, hierarchy_json=hierarchy, genomes=genomes,
-                               gene_genome_map=gene_genome_map, genome_id=genome_id, specialisation=specialisation,
+                               genome_id=genome_id, specialisation=specialisation,
                                layout=True, gffs=gffs, contigs=contigs, metadata=metadata)
     if not data["layout"]:
         raise ValueError("no gene positions: pass the genes' GFF with --gff (annotate --genome-fasta runs "
