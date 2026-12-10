@@ -302,7 +302,7 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
                 (mmseqs_dir / f"mmseqs.db{suffix}").write_bytes(b"ok")
 
         stderr = io.StringIO()
-        with mock.patch.object(eggnog.subprocess, "run", side_effect=fake_download), \
+        with mock.patch.object(eggnog, "run_command", side_effect=fake_download), \
                 mock.patch.object(eggnog, "ensure_package_data_dir"), mock.patch("sys.stderr", stderr):
             try:
                 eggnog.download_mmseqs_database(eggnog_dir)

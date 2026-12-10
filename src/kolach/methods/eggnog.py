@@ -8,10 +8,11 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import sysconfig
 import tempfile
+
+from kolach.utils.exec import run_command
 
 REFERENCE = "https://github.com/eggnogdb/eggnog-mapper"
 ANNOTATION_DATABASE_FILES = ("eggnog.db", "eggnog.taxa.db")
@@ -111,7 +112,7 @@ def _download_mmseqs_staged(directory: Path) -> None:
             if source.is_file():
                 (stage / name).symlink_to(source.resolve())
 
-        subprocess.run(
+        run_command(
             ["download_eggnog_data.py", "-y", "-D", "-M", "--release", "3.0", "--data_dir", str(stage)],
             env={**os.environ, "EGGNOG_DATA_DIR": str(stage)},
             check=True,
@@ -245,9 +246,7 @@ def annotate(args, output_file):
         env = os.environ.copy()
         env["EGGNOG_DATA_DIR"] = str(db_dir)
 
-        result = subprocess.run(cmd, env=env)
-        if result.returncode != 0:
-            raise RuntimeError(f"emapper.py failed with return code {result.returncode}")
+        run_command(cmd, env=env, check=True)
 
         annotations_file = tmp_dir_path / f"{output_prefix}.emapper.annotations"
         if not annotations_file.exists():

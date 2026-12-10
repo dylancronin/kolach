@@ -1,14 +1,10 @@
 import argparse
-import importlib
 import json
 import math
 import os
-import re
 from pathlib import Path
-import shutil
-import subprocess
+import re
 import sys
-import tempfile
 
 from kolach import package_version
 from kolach.methods.prodigal import (
@@ -19,6 +15,34 @@ from kolach.run.genomes import (  # noqa: F401 (FASTA_SUFFIXES and genome_name a
 )
 from kolach.run.layout import ANNOTATIONS, read_path
 from kolach.run.manifest import RUN_MANIFEST, remove_run_manifest, write_run_manifest
+from kolach.run.workflow import (  # noqa: F401 (re-exported for callers and tests)
+    DEFAULT_SLURM_JOBS,
+    SLURM_PROFILE,
+    check_annotation_dependencies,
+    check_kegg_maps_cache,
+    check_kegg_module_cache,
+    check_slurm_extra,
+    load_profile,
+    profile_default_resources,
+    run_controller,
+    run_workflow,
+    slurm_arguments,
+)
+from kolach.utils.logging import configure_logging, get_logger
+
+logger = get_logger(__name__)
+
+KOLACH_DB_ENV = "KOLACH_DB"
+ANNOTATE_DATABASES = ("kofam", "eggnog", "deepkoala", "dbcan")
+EXPORT_FORMATS = ("gff3", "genbank", "anvio", "kegg-mapper", "fasta")
+
+
+def resolve_database_dir(database_dir: str | None) -> str | None:
+    """Return an explicit --database-dir or fall back to the KOLACH_DB environment variable."""
+    if database_dir:
+        return database_dir
+    env_value = os.environ.get(KOLACH_DB_ENV, "").strip()
+    return env_value or None
 
 
 def positive_float(value: str) -> float:
@@ -88,56 +112,143 @@ CONFLICT_STRATEGY_HELP = (
     "false multifunctional enzyme inference) or priority (selects top method in hierarchy: kofam > eggnog > deepkoala)."
 )
 
+MAIN_EPILOG = """\
+Examples:
+  # Download core databases (set KOLACH_DB to avoid repeating -D)
+  export KOLACH_DB=/path/to/kolach-db
+  kolach download -d kofam eggnog deepkoala dbcan graftm
+
+  # Annotate nucleotide genomes with specialisations and an interactive report
+  kolach annotate -g bins/ -o results -t 16 --add-specialisations --add-report
+
+  # Check environment, databases, and Slurm profile
+  kolach check
+
+  # Compare functional enrichment across genome groups
+  kolach compare -d results -z metadata.tsv -l habitat -o compare_out -f ko module
+"""
+
+DOWNLOAD_EPILOG = """\
+Examples:
+  # Download KOfam, eggNOG, and DeepKOALA into a database directory
+  kolach download -D /path/to/kolach-db -d kofam eggnog deepkoala
+
+  # Download dbCAN and GraftM for metabolic specialisation (using $KOLACH_DB)
+  kolach download -d dbcan graftm
+
+  # Refresh KEGG hierarchy, module, and map caches without re-downloading tools
+  kolach download -D /path/to/kolach-db --refresh-kegg
+
+  # Submit downloads as parallel Slurm jobs
+  kolach download -D /path/to/kolach-db -d kofam eggnog --executor slurm -A MY_ACCOUNT
+"""
+
+ANNOTATE_EPILOG = """\
+Examples:
+  # Annotate a protein FASTA using all databases found in $KOLACH_DB
+  kolach annotate -p proteins.faa -o kolach_out -t 8
+
+  # Predict genes with pyrodigal, predict metabolic specialisations, and build reports
+  kolach annotate -g genomes/ -D /path/to/kolach-db -o kolach_out -t 16 -S -R -L
+
+  # Submit each heavy step as its own Slurm job (with GPU for DeepKOALA)
+  kolach annotate -g genomes/ -D /path/to/kolach-db -o kolach_out \\
+      --executor slurm -A MY_ACCOUNT -q cpu -v cuda -Q gpu
+"""
+
+INTEGRATE_EPILOG = """\
+Examples:
+  # Re-integrate existing per-tool tables with custom thresholds
+  kolach integrate -p proteins.faa -k kofam.tsv -g eggnog.tsv -K deepkoala.tsv \\
+      -o annotations.tsv -D /path/to/kolach-db --add-pathways
+"""
+
+COMPARE_EPILOG = """\
+Examples:
+  # Test KO and KEGG module enrichment using metadata groups
+  kolach compare -d kolach_out -z metadata.tsv -l habitat -f ko module -o compare_out
+
+  # Test KEGG pathway enrichment using an anvi'o-style groups TSV
+  kolach compare -d kolach_out -g groups.tsv -f pathway -D /path/to/kolach-db -o compare_out
+"""
+
+REPORT_EPILOG = """\
+Examples:
+  # Build an interactive KEGG pathway HTML viewer from a completed annotate run
+  kolach report -a kolach_out -D /path/to/kolach-db
+
+  # Overlay functional enrichment results from `kolach compare`
+  kolach report -a kolach_out -C compare_out -M metadata.tsv -o pathways.html
+"""
+
+EXPORT_EPILOG = """\
+Examples:
+  # Export KEGG Mapper and annotated GFF3 files from an annotate run
+  kolach export -a kolach_out -o exports -f kegg-mapper gff3
+
+  # Export anvi'o functional annotations with a gene-caller ID map
+  kolach export -a kolach_out -o exports -f anvio -I anvio_gene_map.tsv
+"""
+
+CHECK_EPILOG = """\
+Examples:
+  # Verify installed tools and GPU availability
+  kolach check
+
+  # Also check database completeness and KEGG caches (or set $KOLACH_DB)
+  kolach check -D /path/to/kolach-db
+
+  # Emit machine-readable JSON
+  kolach check -D /path/to/kolach-db --json
+"""
+
 
 def _add_integration_options(parser, heuristic_note=""):
     """Options shared by `annotate` and `integrate` that control consensus integration."""
-    parser.add_argument(
+    group = parser.add_argument_group("Consensus & pathways")
+    group.add_argument(
         "-f", "--heuristic-bitscore-fraction",
         type=fraction,
         default=0.75,
         help=f"Fraction of the KOfam profile threshold used to rescue below-threshold hits{heuristic_note} "
         "(default: 0.75).",
     )
-    parser.add_argument(
+    group.add_argument(
         "-e", "--heuristic-e-value",
         type=nonnegative_float,
         default=1e-5,
         help=f"Maximum E-value for KOfam hit rescue consideration{heuristic_note} (default: 1e-5).",
     )
-    parser.add_argument(
+    group.add_argument(
         "-n", "--eggnog-min-bitscore",
         type=nonnegative_float,
         default=60.0,
         help="Minimum eggNOG bit score to retain KO assignment during integration (default: 60.0).",
     )
-    parser.add_argument(
+    group.add_argument(
         "-E", "--eggnog-max-evalue",
         type=nonnegative_float,
         default=1e-5,
         help="Maximum eggNOG e-value to retain KO assignment during integration (default: 1e-5).",
     )
-    parser.add_argument(
+    group.add_argument(
         "-u", "--eggnog-filter-multi",
         choices=["disambiguate", "none"],
         default="disambiguate",
         help="eggNOG multi-KO filtering strategy: disambiguate against other tools (default) or none.",
     )
-    parser.add_argument(
+    group.add_argument(
         "-c", "--conflict-strategy",
         choices=["multiple", "priority"],
         default="multiple",
         help=CONFLICT_STRATEGY_HELP,
     )
-    parser.add_argument(
+    group.add_argument(
         "-P", "--add-pathways",
         action="store_true",
         default=False,
         help="Annotate accepted KOs with KEGG categories, subcategories, and pathways in the output table.",
     )
-
-
-SLURM_PROFILE = Path(__file__).parent / "workflows" / "profiles" / "slurm"
-DEFAULT_SLURM_JOBS = 10
 
 
 def _add_executor_options(parser, gpu=False):
@@ -172,12 +283,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="kolach",
         description="Assign KEGG Orthology identifiers to proteins.",
+        epilog=MAIN_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
     parser.add_argument(
         "-V", "--version",
         action="version",
         version=f"kolach {package_version()}",
+    )
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument(
+        "-q", "--quiet",
+        action="store_true",
+        default=False,
+        help="Suppress informational log messages (show warnings and errors only).",
+    )
+    verbosity.add_argument(
+        "-d", "--debug",
+        action="store_true",
+        default=False,
+        help="Enable verbose debug logging on stderr.",
     )
 
     subparsers = parser.add_subparsers(
@@ -191,15 +317,17 @@ def build_parser() -> argparse.ArgumentParser:
     download_parser = subparsers.add_parser(
         "download",
         help="Download databases.",
+        epilog=DOWNLOAD_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    download_parser.add_argument(
+    download_db = download_parser.add_argument_group("Databases")
+    download_db.add_argument(
         "-D", "--database-dir",
-        required=True,
-        help="Directory where databases will be stored.",
+        default=None,
+        help=f"Directory where databases will be stored (defaults to ${KOLACH_DB_ENV} if set).",
     )
-
-    download_parser.add_argument(
+    download_db.add_argument(
         "-d", "--databases",
         nargs="+",
         choices=["eggnog", "kofam", "deepkoala", "dbcan", "graftm"],
@@ -207,24 +335,21 @@ def build_parser() -> argparse.ArgumentParser:
         "hierarchy (ko00001.json), module cache (kegg_modules.json) and map cache (kegg_maps.json) are "
         "fetched alongside them when missing. Specialisation also needs dbcan and graftm.",
     )
-
-    download_parser.add_argument(
+    download_db.add_argument(
         "-K", "--refresh-kegg",
         action="store_true",
         help="Re-download ko00001.json, kegg_modules.json and kegg_maps.json even if present, to pick up "
         "KEGG updates (or fetch the map cache for an older database directory). The existing files are kept "
         "if a download fails.",
     )
-
-    download_parser.add_argument(
+    download_db.add_argument(
         "-r", "--deepkoala-release",
         type=str,
         default="latest",
         help="DeepKOALA model release date (e.g. 202608 or latest, default: latest). "
         "'latest' is resolved against GenomeNet on each run, so newer releases are downloaded.",
     )
-
-    download_parser.add_argument(
+    download_db.add_argument(
         "-M", "--eggnog-mmseqs",
         action="store_true",
         default=False,
@@ -232,7 +357,8 @@ def build_parser() -> argparse.ArgumentParser:
         "for `annotate --eggnog-mode mmseqs`).",
     )
 
-    download_parser.add_argument(
+    download_exec = download_parser.add_argument_group("Execution")
+    download_exec.add_argument(
         "-n", "--dry-run",
         action="store_true",
         help="Preview the download plan without downloading any files (forwards -n to Snakemake).",
@@ -246,9 +372,12 @@ def build_parser() -> argparse.ArgumentParser:
     annotate_parser = subparsers.add_parser(
         "annotate",
         help="Annotate input proteins (or a nucleotide genome via pyrodigal) with KEGG Orthology identifiers.",
+        epilog=ANNOTATE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    annotate_input = annotate_parser.add_mutually_exclusive_group(required=True)
+    annotate_inputs_group = annotate_parser.add_argument_group("Inputs")
+    annotate_input = annotate_inputs_group.add_mutually_exclusive_group(required=True)
     annotate_input.add_argument(
         "-p", "--protein-fasta",
         nargs="+",
@@ -273,43 +402,53 @@ def build_parser() -> argparse.ArgumentParser:
         help="Minimal TSV listing genomes with a 'genome' column plus either 'genome_fasta' or 'protein_fasta'. "
         "Relative FASTA paths are resolved against the sheet's directory; works for single-row and multi-row sheets.",
     )
+    annotate_inputs_group.add_argument(
+        "-i", "--genome-id",
+        help="Genome name of a single input FASTA for specialisation and the report (default: its file name "
+        "without extension). Each input FASTA is one genome.",
+    )
+    annotate_inputs_group.add_argument(
+        "-z", "--metadata", default=None,
+        help="Optional TSV of per-genome metadata columns to attach to the genome summary, specialisation tables, "
+        "and HTML reports.",
+    )
 
-    annotate_parser.add_argument(
+    annotate_gene = annotate_parser.add_argument_group("Gene prediction (pyrodigal)")
+    annotate_gene.add_argument(
         "-O", "--prodigal-mode",
         choices=list(PRODIGAL_MODES),
         default="meta",
         help="Pyrodigal gene prediction mode for nucleotide genomes: meta (default, metagenomic) or single "
         "(single-genome training).",
     )
-    annotate_parser.add_argument(
+    annotate_gene.add_argument(
         "-J", "--translation-table",
         type=translation_table_value,
         default=None,
         help="Genetic code for pyrodigal gene prediction: 'auto' (meta mode default) or a valid Prodigal "
         "translation table integer (e.g. 11, 4, 25).",
     )
-    annotate_parser.add_argument(
+    annotate_gene.add_argument(
         "-w", "--closed-ends",
         action="store_true",
         default=False,
         help="Closed ends for pyrodigal gene prediction: do not allow predicted genes to run off contig edges.",
     )
-
-    annotate_parser.add_argument(
+    annotate_gene.add_argument(
         "-C", "--prodigal-chunksize",
         type=positive_int,
         default=None,
         help="Deprecated pprodigal option retained for compatibility. Pyrodigal schedules contigs directly.",
     )
 
-    annotate_parser.add_argument(
+    annotate_db = annotate_parser.add_argument_group("Databases")
+    annotate_db.add_argument(
         "-D", "--database-dir",
         type=str,
-        required=True,
-        help="Path to the directory containing databases.",
+        default=None,
+        help=f"Path to the directory containing databases (defaults to ${KOLACH_DB_ENV} if set).",
     )
-
-    annotate_parser.add_argument(
+    annotate_db.add_argument(
         "-d", "--databases",
         nargs="+",
         choices=list(ANNOTATE_DATABASES),
@@ -318,20 +457,118 @@ def build_parser() -> argparse.ArgumentParser:
         "already downloaded in --database-dir).",
     )
 
-    annotate_parser.add_argument(
-        "-o", "--output-dir",
-        type=str,
-        default="kolach_output",
-        help="Directory where output files will be written (default: kolach_output).",
+    annotate_tools = annotate_parser.add_argument_group("Tool options")
+    annotate_tools.add_argument(
+        "-H", "--skip-bitscore-heuristic",
+        action="store_true",
+        help="Skip the 75 percent bitscore relaxation heuristic for KOfam.",
     )
-
-    annotate_parser.add_argument(
+    annotate_tools.add_argument(
+        "-F", "--no-hmmer-prefiltering",
+        action="store_true",
+        help="Disable HMMER e-value prefiltering for large datasets.",
+    )
+    annotate_tools.add_argument(
+        "-m", "--deepkoala-model",
+        choices=["full", "frag"],
+        default="full",
+        help="DeepKOALA model variant (full or frag, default: full).",
+    )
+    annotate_tools.add_argument(
+        "-r", "--deepkoala-release",
+        type=str,
+        default="latest",
+        help="DeepKOALA model release date (e.g. 202608 or latest, default: latest).",
+    )
+    annotate_tools.add_argument(
+        "-v", "--device",
+        choices=["auto", "cpu", "cuda"],
+        default="auto",
+        help="Inference device for deep learning methods (default: auto).",
+    )
+    annotate_tools.add_argument(
+        "-b", "--batch-size",
+        type=positive_int,
+        default=64,
+        help="Batch size for DeepKOALA inference (default: 64).",
+    )
+    annotate_tools.add_argument(
+        "-l", "--detail",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include detailed probabilities, thresholds, and marks in DeepKOALA output (default: True).",
+    )
+    annotate_tools.add_argument(
+        "-M", "--eggnog-mode",
+        choices=["diamond", "mmseqs"],
+        default="diamond",
+        help="Search mode for eggNOG-mapper (diamond or mmseqs, default: diamond).",
+    )
+    annotate_tools.add_argument(
+        "-s", "--eggnog-sensmode",
+        choices=["default", "fast", "mid-sensitive", "sensitive", "more-sensitive", "very-sensitive", "ultra-sensitive"],
+        default=None,
+        help="Diamond sensitivity mode for eggNOG-mapper. If unspecified, eggNOG-mapper's default (sensitive, iterative) is used. Selecting 'default' explicitly requests DIAMOND's default sensitivity mode.",
+    )
+    annotate_tools.add_argument(
+        "-T", "--eggnog-temp-dir",
+        type=str,
+        default=None,
+        help="Base directory for eggNOG temporary files and DIAMOND scratch space (default: system temporary directory).",
+    )
+    annotate_tools.add_argument(
+        "-B", "--eggnog-dmnd-block-size",
+        type=positive_float,
+        default=None,
+        help="DIAMOND block size in billions of sequence letters (--dmnd_block_size). If unspecified, upstream automatic tuning based on host RAM is used. Note: host RAM tuning may exceed allocated memory in Slurm jobs.",
+    )
+    annotate_tools.add_argument(
+        "-I", "--eggnog-dmnd-index-chunks",
+        type=positive_int,
+        default=None,
+        help="Number of chunks for processing DIAMOND seed index (--dmnd_index_chunks). If unspecified, upstream automatic tuning is used.",
+    )
+    annotate_tools.add_argument(
         "-k", "--dbcan-keep-raw",
         action="store_true",
         help="Keep dbCAN native search files and run metadata (default: discard after integration).",
     )
 
-    annotate_parser.add_argument(
+    _add_integration_options(annotate_parser)
+
+    annotate_outputs = annotate_parser.add_argument_group("Outputs & downstream analyses")
+    annotate_outputs.add_argument(
+        "-o", "--output-dir",
+        type=str,
+        default="kolach_output",
+        help="Directory where output files will be written (default: kolach_output).",
+    )
+    annotate_outputs.add_argument(
+        "-S", "--add-specialisations", action="store_true",
+        help="Predict genome-level pathways, KEGG modules, and AnnoGuild guilds. Also runs dbCAN (CAZy substrates) "
+        "and GraftM (marker refinement); needs `kolach download --databases dbcan graftm`.")
+    annotate_outputs.add_argument(
+        "-U", "--include-signature", action="store_true",
+        help="Include KEGG signature modules with --add-specialisations.")
+    annotate_outputs.add_argument(
+        "-W", "--write-matrices", action="store_true",
+        help="Write the wide KEGG module matrix with --add-specialisations.")
+    annotate_outputs.add_argument(
+        "-R", "--add-report", action="store_true",
+        help="Write visualizations/kolach_pathways.html, an interactive viewer of every KEGG map coloured by accepted "
+        "and alternative KOs, with per-gene evidence (and module completeness with --add-specialisations). "
+        "Needs kegg_maps.json from `kolach download`.")
+    annotate_outputs.add_argument(
+        "-L", "--add-genome-plot", action="store_true",
+        help="Write visualizations/kolach_genome_plot.html, an interactive circular genome plot of predicted genes "
+        "and metabolic/CAZy features. Requires --genome-fasta.")
+    annotate_outputs.add_argument(
+        "-K", "--keep-tool-outputs", action="store_true",
+        help="Keep per-tool intermediate outputs under tools/ (KOfam, eggNOG, DeepKOALA, dbCAN, GraftM). "
+        "By default they are removed once integration and specialisation finish.")
+
+    annotate_exec = annotate_parser.add_argument_group("Execution")
+    annotate_exec.add_argument(
         "-t", "--threads",
         type=positive_int,
         default=1,
@@ -339,124 +576,10 @@ def build_parser() -> argparse.ArgumentParser:
         "uses for light steps (integration, pathways, specialisation); per-tool CPUs come from the Slurm "
         "profile's set-threads (a tool missing from a custom profile falls back to this value).",
     )
-
-    annotate_parser.add_argument(
-        "-H", "--skip-bitscore-heuristic",
-        action="store_true",
-        help="Skip the 75 percent bitscore relaxation heuristic for KOfam.",
-    )
-
-    annotate_parser.add_argument(
-        "-F", "--no-hmmer-prefiltering",
-        action="store_true",
-        help="Disable HMMER e-value prefiltering for large datasets.",
-    )
-
-    annotate_parser.add_argument(
-        "-m", "--deepkoala-model",
-        choices=["full", "frag"],
-        default="full",
-        help="DeepKOALA model variant (full or frag, default: full).",
-    )
-
-    annotate_parser.add_argument(
-        "-r", "--deepkoala-release",
-        type=str,
-        default="latest",
-        help="DeepKOALA model release date (e.g. 202608 or latest, default: latest).",
-    )
-
-    annotate_parser.add_argument(
-        "-v", "--device",
-        choices=["auto", "cpu", "cuda"],
-        default="auto",
-        help="Inference device for deep learning methods (default: auto).",
-    )
-
-    annotate_parser.add_argument(
-        "-b", "--batch-size",
-        type=positive_int,
-        default=64,
-        help="Batch size for DeepKOALA inference (default: 64).",
-    )
-
-    annotate_parser.add_argument(
-        "-l", "--detail",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Include detailed probabilities, thresholds, and marks in DeepKOALA output (default: True).",
-    )
-
-    annotate_parser.add_argument(
-        "-M", "--eggnog-mode",
-        choices=["diamond", "mmseqs"],
-        default="diamond",
-        help="Search mode for eggNOG-mapper (diamond or mmseqs, default: diamond).",
-    )
-
-    annotate_parser.add_argument(
-        "-s", "--eggnog-sensmode",
-        choices=["default", "fast", "mid-sensitive", "sensitive", "more-sensitive", "very-sensitive", "ultra-sensitive"],
-        default=None,
-        help="Diamond sensitivity mode for eggNOG-mapper. If unspecified, eggNOG-mapper's default (sensitive, iterative) is used. Selecting 'default' explicitly requests DIAMOND's default sensitivity mode.",
-    )
-
-    annotate_parser.add_argument(
-        "-T", "--eggnog-temp-dir",
-        type=str,
-        default=None,
-        help="Base directory for eggNOG temporary files and DIAMOND scratch space (default: system temporary directory).",
-    )
-
-    annotate_parser.add_argument(
-        "-B", "--eggnog-dmnd-block-size",
-        type=positive_float,
-        default=None,
-        help="DIAMOND block size in billions of sequence letters (--dmnd_block_size). If unspecified, upstream automatic tuning based on host RAM is used. Note: host RAM tuning may exceed allocated memory in Slurm jobs.",
-    )
-
-    annotate_parser.add_argument(
-        "-I", "--eggnog-dmnd-index-chunks",
-        type=positive_int,
-        default=None,
-        help="Number of chunks for processing DIAMOND seed index (--dmnd_index_chunks). If unspecified, upstream automatic tuning is used.",
-    )
-
-    _add_integration_options(annotate_parser)
-
-    annotate_parser.add_argument(
-        "-S", "--add-specialisations", action="store_true",
-        help="Predict genome-level pathways, KEGG modules, and AnnoGuild guilds. Also runs dbCAN (CAZy substrates) "
-        "and GraftM (marker refinement); needs `kolach download --databases dbcan graftm`.")
-    annotate_parser.add_argument("-U", "--include-signature", action="store_true",
-                                 help="Include KEGG signature modules with --add-specialisations.")
-    annotate_parser.add_argument("-W", "--write-matrices", action="store_true",
-                                 help="Write the wide KEGG module matrix with --add-specialisations.")
-    annotate_parser.add_argument(
-        "-K", "--keep-tool-outputs", action="store_true",
-        help="Keep per-tool intermediate outputs under tools/ (KOfam, eggNOG, DeepKOALA, dbCAN, GraftM). "
-        "By default they are removed once integration and specialisation finish.")
-    annotate_parser.add_argument(
-        "-R", "--add-report", action="store_true",
-        help="Write visualizations/kolach_pathways.html, an interactive viewer of every KEGG map coloured by accepted "
-        "and alternative KOs, with per-gene evidence (and module completeness with --add-specialisations). "
-        "Needs kegg_maps.json from `kolach download`.")
-    annotate_parser.add_argument(
-        "-L", "--add-genome-plot", action="store_true",
-        help="Write visualizations/kolach_genome_plot.html, an interactive circular genome plot of predicted genes "
-        "and metabolic/CAZy features. Requires --genome-fasta.")
-    annotate_parser.add_argument(
-        "-z", "--metadata", default=None,
-        help="Optional TSV of per-genome metadata columns to attach to the genome summary, specialisation tables, "
-        "and HTML reports.")
-    annotate_parser.add_argument(
+    annotate_exec.add_argument(
         "-N", "--dry-run", action="store_true",
         help="Preview the annotation plan without running tools or modifying kolach_run.json "
         "(forwards -n to Snakemake).")
-    annotate_parser.add_argument(
-        "-i", "--genome-id",
-        help="Genome name of a single input FASTA for specialisation and the report (default: its file name "
-        "without extension). Each input FASTA is one genome.")
 
     _add_executor_options(annotate_parser, gpu=True)
 
@@ -466,60 +589,58 @@ def build_parser() -> argparse.ArgumentParser:
     integrate_parser = subparsers.add_parser(
         "integrate",
         help="Integrate annotation tables into a unified consensus table.",
+        epilog=INTEGRATE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    integrate_parser.add_argument(
+    integrate_inputs = integrate_parser.add_argument_group("Inputs")
+    integrate_inputs.add_argument(
         "-p", "--protein-fasta",
         type=str,
         default=None,
         help="Path to the input protein FASTA file (preserves gene order and full gene inventory).",
     )
-
-    integrate_parser.add_argument(
+    integrate_inputs.add_argument(
         "-k", "--kofam-table",
         type=str,
         default=None,
         help="Path to KOfam annotations TSV.",
     )
-
-    integrate_parser.add_argument(
+    integrate_inputs.add_argument(
         "-K", "--deepkoala-table",
         type=str,
         default=None,
         help="Path to DeepKOALA annotations TSV.",
     )
-
-    integrate_parser.add_argument(
+    integrate_inputs.add_argument(
         "-g", "--eggnog-table",
         type=str,
         default=None,
         help="Path to eggNOG annotations TSV.",
     )
-
-    integrate_parser.add_argument(
+    integrate_inputs.add_argument(
         "-d", "--dbcan-table", default=None,
         help="Normalized dbcan_overview.tsv (supplementary evidence, not a KO voter).",
     )
+    integrate_inputs.add_argument(
+        "-D", "--database-dir",
+        type=str,
+        default=None,
+        help=f"Path to database directory to load KO definitions from ko_list (defaults to ${KOLACH_DB_ENV} if set).",
+    )
 
-    integrate_parser.add_argument(
+    integrate_outputs = integrate_parser.add_argument_group("Outputs")
+    integrate_outputs.add_argument(
         "-o", "--output-file",
         type=str,
         required=True,
         help="Path for integrated output TSV.",
     )
-
-    integrate_parser.add_argument(
+    integrate_outputs.add_argument(
         "-v", "--evidence-file",
         type=str,
         default=None,
         help="Path for long-form evidence output TSV (default: kolach_evidence.tsv alongside output-file).",
-    )
-
-    integrate_parser.add_argument(
-        "-D", "--database-dir",
-        type=str,
-        default=None,
-        help="Path to database directory (to load KO definitions from ko_list).",
     )
 
     _add_integration_options(integrate_parser, heuristic_note=", reported in the evidence table")
@@ -530,229 +651,295 @@ def build_parser() -> argparse.ArgumentParser:
     pathway_parser = subparsers.add_parser(
         "pathway",
         help="Annotate KO identifiers in an annotation table with KEGG categories, subcategories, and pathways.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    pathway_parser.add_argument(
+    pathway_inputs = pathway_parser.add_argument_group("Inputs & databases")
+    pathway_inputs.add_argument(
         "-a", "--annotation-table",
         type=str,
         required=True,
         help="Path to the input annotations TSV table (e.g. kolach_annotations.tsv).",
     )
-
-    pathway_parser.add_argument(
-        "-o", "--output-file",
-        type=str,
-        required=True,
-        help="Path for output TSV table with KEGG pathway annotations.",
-    )
-
-    pathway_parser.add_argument(
+    pathway_inputs.add_argument(
         "-D", "--database-dir",
         type=str,
-        required=True,
-        help="Directory where databases are stored (contains or will download ko00001.json).",
+        default=None,
+        help=f"Directory where databases are stored, containing or downloading ko00001.json "
+        f"(defaults to ${KOLACH_DB_ENV} if set).",
     )
-
-    pathway_parser.add_argument(
+    pathway_inputs.add_argument(
         "-k", "--ko-column",
         type=str,
         default="accepted_ko",
         help="Column name containing KO identifiers to annotate (default: 'accepted_ko').",
     )
 
+    pathway_outputs = pathway_parser.add_argument_group("Outputs")
+    pathway_outputs.add_argument(
+        "-o", "--output-file",
+        type=str,
+        required=True,
+        help="Path for output TSV table with KEGG pathway annotations.",
+    )
+
+    # ------------------------------------------------------
+    # Specialise subcommand
+    # ------------------------------------------------------
     # Re-run specialisation on a finished `annotate --add-specialisations` output
     # directory, e.g. with other thresholds. It needs no databases.
     specialise_parser = subparsers.add_parser(
         "specialise",
         help="Re-evaluate pathways, KEGG modules, and AnnoGuild specialisations from a completed annotation run.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    specialise_parser.add_argument(
+    spec_io = specialise_parser.add_argument_group("Inputs & outputs")
+    spec_io.add_argument(
         "-a", "--annotation-dir", required=True,
         help="Output directory of `kolach annotate --add-specialisations` (reads kolach_annotations.tsv "
         "and kolach_graftm_markers.tsv).")
-    specialise_parser.add_argument(
+    spec_io.add_argument(
         "-o", "--output-dir", required=True,
         help="Where to write results; must differ from --annotation-dir so the workflow's own reports stay intact.")
-    specialise_parser.add_argument(
+    spec_io.add_argument(
         "-i", "--genome-id", help="All annotation rows belong to this genome (default: the genome recorded by the annotate run).")
-    specialise_parser.add_argument("-r", "--reaction-threshold", type=fraction, default=0.7,
-                                   help="Minimum fraction of a route's reactions present (default: 0.7).")
-    specialise_parser.add_argument("-k", "--ko-threshold", type=fraction, default=0.6,
-                                   help="Minimum KO coverage of the best route (default: 0.6).")
-    specialise_parser.add_argument("-R", "--reactions-file", help="Custom reaction TSV (pathway, reaction_id, definition).")
-    specialise_parser.add_argument("-P", "--pathways-file", help="Custom EMERGE refined pathway TSV.")
-    specialise_parser.add_argument("-D", "--database-dir",
-                                   help="Directory containing kegg_modules.json. Defaults to the recorded cache.")
-    specialise_parser.add_argument("-U", "--include-signature", action="store_true",
-                                   help="Include KEGG signature modules.")
-    specialise_parser.add_argument("-W", "--write-matrices", action="store_true",
-                                   help="Write the wide KEGG module matrix.")
-    specialise_parser.add_argument("-m", "--metadata", default=None,
-                                   help="Optional TSV of per-genome metadata columns to join into specialisation tables.")
+    spec_io.add_argument(
+        "-m", "--metadata", default=None,
+        help="Optional TSV of per-genome metadata columns to join into specialisation tables.")
+    spec_io.add_argument(
+        "-D", "--database-dir", default=None,
+        help=f"Directory containing kegg_modules.json (defaults to ${KOLACH_DB_ENV} if set, else the recorded cache).")
 
+    spec_rules = specialise_parser.add_argument_group("Thresholds & rules")
+    spec_rules.add_argument(
+        "-r", "--reaction-threshold", type=fraction, default=0.7,
+        help="Minimum fraction of a route's reactions present (default: 0.7).")
+    spec_rules.add_argument(
+        "-k", "--ko-threshold", type=fraction, default=0.6,
+        help="Minimum KO coverage of the best route (default: 0.6).")
+    spec_rules.add_argument(
+        "-R", "--reactions-file", help="Custom reaction TSV (pathway, reaction_id, definition).")
+    spec_rules.add_argument(
+        "-P", "--pathways-file", help="Custom EMERGE refined pathway TSV.")
+
+    spec_modules = specialise_parser.add_argument_group("KEGG modules")
+    spec_modules.add_argument(
+        "-U", "--include-signature", action="store_true",
+        help="Include KEGG signature modules.")
+    spec_modules.add_argument(
+        "-W", "--write-matrices", action="store_true",
+        help="Write the wide KEGG module matrix.")
+
+    # ------------------------------------------------------
+    # Report subcommand
+    # ------------------------------------------------------
     # Interactive KEGG map viewer for a finished annotate run. No Snakemake.
     report_parser = subparsers.add_parser(
         "report",
         help="Write an interactive HTML viewer of KEGG pathway maps coloured by a run's accepted and "
              "alternative KOs.",
+        epilog=REPORT_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    report_parser.add_argument(
+    report_inputs = report_parser.add_argument_group("Inputs & databases")
+    report_inputs.add_argument(
         "-a", "--annotation-dir", required=True,
         help="Output directory of `kolach annotate` (reads annotations/kolach_annotations.tsv, "
              "annotations/kolach_evidence.tsv and, when present, metabolism/ tables).")
-    report_parser.add_argument(
-        "-D", "--database-dir", required=True,
+    report_inputs.add_argument(
+        "-D", "--database-dir", default=None,
         help="Directory containing kegg_maps.json (from `kolach download`; `--refresh-kegg` adds it to an "
-             "older directory), ko00001.json and kegg_modules.json.")
-    report_parser.add_argument(
-        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/visualizations/kolach_pathways.html).")
-    report_parser.add_argument(
-        "-g", "--genomes", nargs="+", help="Only include these genomes (default: all genomes of the run).")
-    report_parser.add_argument(
-        "-i", "--genome-id",
-        help="Name of the run's one genome (default: the name the run recorded, else the directory name; "
-             "multi-genome runs use their embedded genome column).")
-    report_parser.add_argument(
+             f"older directory), ko00001.json and kegg_modules.json (defaults to ${KOLACH_DB_ENV} if set).")
+    report_inputs.add_argument(
         "-C", "--compare-dir", default=None,
         help="Optional output directory from `kolach compare` containing kolach_compare_*_enrichment.tsv "
              "to overlay enrichment results onto KEGG maps.")
-    report_parser.add_argument(
+    report_inputs.add_argument(
         "-M", "--metadata", default=None,
         help="Optional TSV of per-genome metadata columns to display in the report.")
 
+    report_outputs = report_parser.add_argument_group("Genome selection & output")
+    report_outputs.add_argument(
+        "-g", "--genomes", nargs="+", help="Only include these genomes (default: all genomes of the run).")
+    report_outputs.add_argument(
+        "-i", "--genome-id",
+        help="Name of the run's one genome (default: the name the run recorded, else the directory name; "
+             "multi-genome runs use their embedded genome column).")
+    report_outputs.add_argument(
+        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/visualizations/kolach_pathways.html).")
+
+    # ------------------------------------------------------
+    # Plot-genome subcommand
+    # ------------------------------------------------------
     # Circular genome plot of a finished run. No Snakemake.
     plot_parser = subparsers.add_parser(
         "plot-genome",
         help="Write a circular genome plot (HTML, with SVG/PNG download) labelling the EMERGE pathway "
              "functions and CAZy substrates encoded on each contig.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    plot_parser.add_argument(
+    plot_inputs = plot_parser.add_argument_group("Inputs & databases")
+    plot_inputs.add_argument(
         "-a", "--annotation-dir", required=True,
         help="Output directory of `kolach annotate` (reads annotations/kolach_annotations.tsv and, when present, "
              "the metabolism/ specialisation tables).")
-    plot_parser.add_argument(
+    plot_inputs.add_argument(
         "-F", "--gff", nargs="+",
         help="GFF3 file(s) of the genes (default: the run's genes/genes.gff or genes/<genome>.gff, written "
              "when annotate predicted the genes). Genes are matched by their ID attribute, or Prodigal's <contig>_<n>.")
-    plot_parser.add_argument(
+    plot_inputs.add_argument(
         "-c", "--contigs", nargs="+",
         help="Contig FASTA file(s), for exact contig lengths and the GC ring (default: lengths from the GFF).")
-    plot_parser.add_argument(
-        "-D", "--database-dir",
-        help="kolach database directory; its ko00001.json adds gene symbols to the labels.")
-    plot_parser.add_argument(
-        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/visualizations/kolach_genome_plot.html).")
-    plot_parser.add_argument(
-        "-g", "--genomes", nargs="+", help="Only plot these genomes (default: every genome with gene positions).")
-    plot_parser.add_argument(
-        "-i", "--genome-id",
-        help="Name of the run's one genome (default: the name the run recorded, else the directory name; "
-             "multi-genome runs use their embedded genome column).")
-    plot_parser.add_argument(
+    plot_inputs.add_argument(
+        "-D", "--database-dir", default=None,
+        help=f"kolach database directory; its ko00001.json adds gene symbols to the labels "
+             f"(defaults to ${KOLACH_DB_ENV} if set).")
+    plot_inputs.add_argument(
         "-M", "--metadata", default=None,
         help="Optional TSV of per-genome metadata columns to display in the genome plot.")
 
+    plot_outputs = plot_parser.add_argument_group("Genome selection & output")
+    plot_outputs.add_argument(
+        "-g", "--genomes", nargs="+", help="Only plot these genomes (default: every genome with gene positions).")
+    plot_outputs.add_argument(
+        "-i", "--genome-id",
+        help="Name of the run's one genome (default: the name the run recorded, else the directory name; "
+             "multi-genome runs use their embedded genome column).")
+    plot_outputs.add_argument(
+        "-o", "--output-file", help="Path of the HTML file (default: <annotation-dir>/visualizations/kolach_genome_plot.html).")
+
+    # ------------------------------------------------------
+    # Compare subcommand
+    # ------------------------------------------------------
     # Functional enrichment across groups of genomes (anvi'o's
     # anvi-compute-functional-enrichment-across-genomes). No Snakemake.
     compare_parser = subparsers.add_parser(
         "compare",
         help="Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation "
              "pathways are enriched in groups of genomes (anvi'o functional enrichment).",
+        epilog=COMPARE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    compare_parser.add_argument(
-        "-a", "--annotation-table", default=None,
-        help="kolach_annotations.tsv covering all genomes (optional if --annotation-dir is given).")
-    compare_parser.add_argument(
+    compare_inputs = compare_parser.add_argument_group("Inputs")
+    compare_inputs.add_argument(
         "-d", "--annotation-dir", default=None,
         help="Output directory of `kolach annotate` (auto-discovers annotations/kolach_annotations.tsv, "
              "metabolism/kolach_metabolic_pathways.tsv, metabolism/kolach_kegg_modules.tsv, and "
              "metabolism/kolach_cazy_substrates.tsv; explicit table flags override).")
-    compare_parser.add_argument(
+    compare_inputs.add_argument(
+        "-a", "--annotation-table", default=None,
+        help="kolach_annotations.tsv covering all genomes (optional if --annotation-dir is given).")
+    compare_inputs.add_argument(
+        "-c", "--genome-column", help="Annotation-table column naming each gene's genome (default: 'genome').")
+    compare_inputs.add_argument(
+        "-k", "--ko-column", default="accepted_ko",
+        help="Column with KO identifiers (default: 'accepted_ko').")
+
+    compare_groups_arg = compare_parser.add_argument_group("Groups")
+    compare_groups_arg.add_argument(
         "-g", "--groups", default=None,
         help="TSV with a header: 'item' (anvi'o groups-txt) or 'genome', and 'group' "
              "(alternative to --metadata with --group-column).")
-    compare_parser.add_argument(
+    compare_groups_arg.add_argument(
         "-z", "--metadata", default=None,
         help="Per-genome metadata TSV; use with --group-column as an alternative to --groups.")
-    compare_parser.add_argument(
+    compare_groups_arg.add_argument(
         "-l", "--group-column", default=None,
         help="Column in --metadata naming each genome's group (alternative to --groups).")
-    compare_parser.add_argument("-o", "--output-dir", required=True, help="Where to write the enrichment tables.")
-    compare_parser.add_argument(
-        "-c", "--genome-column", help="Annotation-table column naming each gene's genome (default: 'genome').")
-    compare_parser.add_argument(
+    compare_groups_arg.add_argument(
+        "-u", "--include-ungrouped", action="store_true",
+        help="Compare genomes missing from --groups as a group named 'UNGROUPED' (default: exclude them).")
+
+    compare_features = compare_parser.add_argument_group("Features & tables")
+    compare_features.add_argument(
         "-f", "--features", nargs="+",
         choices=["ko", "pathway", "cazy", "specialisation", "module", "cazy-substrate"], default=["ko"],
         help="Feature types to test (default: ko). pathway needs --database-dir; cazy needs dbCAN "
              "columns; specialisation needs --metabolic-pathways-table; module needs --modules-table; "
              "cazy-substrate needs --cazy-substrates-table.")
-    compare_parser.add_argument("-k", "--ko-column", default="accepted_ko",
-                                help="Column with KO identifiers (default: 'accepted_ko').")
-    compare_parser.add_argument(
-        "-D", "--database-dir", help="Directory containing (or to receive) ko00001.json, for --features pathway.")
-    compare_parser.add_argument(
+    compare_features.add_argument(
+        "-D", "--database-dir", default=None,
+        help=f"Directory containing (or to receive) ko00001.json, for --features pathway "
+             f"(defaults to ${KOLACH_DB_ENV} if set).")
+    compare_features.add_argument(
         "-m", "--metabolic-pathways-table",
         help="kolach_metabolic_pathways.tsv from `annotate --add-specialisations` or `specialise`.")
-    compare_parser.add_argument(
+    compare_features.add_argument(
         "-M", "--modules-table", help="kolach_kegg_modules.tsv from `annotate --add-specialisations` or `specialise`.")
-    compare_parser.add_argument(
+    compare_features.add_argument(
         "-C", "--cazy-substrates-table", default=None,
         help="kolach_cazy_substrates.tsv from `annotate --add-specialisations` or `specialise`.")
-    compare_parser.add_argument(
-        "-u", "--include-ungrouped", action="store_true",
-        help="Compare genomes missing from --groups as a group named 'UNGROUPED' (default: exclude them).")
-    compare_parser.add_argument(
+
+    compare_outputs = compare_parser.add_argument_group("Statistics & output")
+    compare_outputs.add_argument(
         "-q", "--qlambda", type=qlambda_value,
         help="Maximum lambda for q-value estimation, in [0.05, 1) (default: min(0.95, largest p-value)).")
+    compare_outputs.add_argument(
+        "-o", "--output-dir", required=True, help="Where to write the enrichment tables.")
 
-    # Export consensus annotations to standard bioinformatics formats.
+    # ------------------------------------------------------
+    # Export subcommand
+    # ------------------------------------------------------
     export_parser = subparsers.add_parser(
         "export",
         help="Export Kolach consensus annotations to GFF3, GenBank, anvi'o, KEGG Mapper, or FASTA formats.",
+        epilog=EXPORT_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    export_parser.add_argument(
+    export_inputs = export_parser.add_argument_group("Inputs")
+    export_inputs.add_argument(
         "-a", "--annotation-dir", default=None,
         help="Output directory of `kolach annotate` (mutually optional with --annotation-table).")
-    export_parser.add_argument(
+    export_inputs.add_argument(
         "-t", "--annotation-table", default=None,
         help="Path to kolach_annotations.tsv (overrides --annotation-dir discovery).")
-    export_parser.add_argument(
-        "-o", "--output-dir", required=True,
-        help="Directory where exported files will be written.")
-    export_parser.add_argument(
-        "-f", "--formats", nargs="+", choices=list(EXPORT_FORMATS), default=["kegg-mapper"],
-        help="Output formats to write (default: kegg-mapper).")
-    export_parser.add_argument(
-        "-A", "--include-alternatives", action="store_true",
-        help="Include alternative KOs in addition to accepted_ko where supported.")
-    export_parser.add_argument(
+    export_inputs.add_argument(
         "-F", "--gff", nargs="+", default=None,
         help="GFF3 file(s) with gene coordinates (for gff3/genbank export; auto-discovered from --annotation-dir).")
-    export_parser.add_argument(
+    export_inputs.add_argument(
         "-p", "--protein-fasta", nargs="+", default=None,
         help="Protein FASTA file(s) (for fasta/genbank export; auto-discovered from --annotation-dir).")
-    export_parser.add_argument(
+    export_inputs.add_argument(
         "-c", "--contigs", nargs="+", default=None,
         help="Contig nucleotide FASTA file(s) (for genbank export).")
-    export_parser.add_argument(
-        "-g", "--genomes", nargs="+", default=None,
-        help="Only export these genomes (default: all genomes).")
-    export_parser.add_argument(
+    export_inputs.add_argument(
         "-I", "--anvio-gene-map", default=None,
         help="TSV mapping Kolach gene_id to integer gene_callers_id in the target anvi'o contigs database.")
 
-    # Environment, database, and Slurm preflight check.
+    export_outputs = export_parser.add_argument_group("Outputs & options")
+    export_outputs.add_argument(
+        "-o", "--output-dir", required=True,
+        help="Directory where exported files will be written.")
+    export_outputs.add_argument(
+        "-f", "--formats", nargs="+", choices=list(EXPORT_FORMATS), default=["kegg-mapper"],
+        help="Output formats to write (default: kegg-mapper).")
+    export_outputs.add_argument(
+        "-A", "--include-alternatives", action="store_true",
+        help="Include alternative KOs in addition to accepted_ko where supported.")
+    export_outputs.add_argument(
+        "-g", "--genomes", nargs="+", default=None,
+        help="Only export these genomes (default: all genomes).")
+
+    # ------------------------------------------------------
+    # Check subcommand
+    # ------------------------------------------------------
     check_parser = subparsers.add_parser(
         "check",
         help="Verify installed tool versions, GPU availability, database completeness, and Slurm profile.",
+        epilog=CHECK_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    check_parser.add_argument(
+    check_targets = check_parser.add_argument_group("Check targets")
+    check_targets.add_argument(
         "-D", "--database-dir", default=None,
-        help="Optional database directory to check for completeness and valid KEGG caches.")
-    check_parser.add_argument(
+        help=f"Optional database directory to check for completeness and valid KEGG caches "
+             f"(defaults to ${KOLACH_DB_ENV} if set).")
+    check_targets.add_argument(
         "-y", "--slurm-profile", default=None,
         help="Optional Snakemake Slurm profile directory to validate (default: bundled profile).")
-    check_parser.add_argument(
+
+    check_output = check_parser.add_argument_group("Output")
+    check_output.add_argument(
         "-J", "--json", action="store_true",
         help="Print the check report as machine-readable JSON.")
 
@@ -761,17 +948,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def download_config(args) -> dict:
     """Workflow config for `kolach download`, with native JSON types."""
+    database_dir = resolve_database_dir(args.database_dir)
     return {
-        "database_dir": args.database_dir,
+        "database_dir": database_dir,
         "databases": list(args.databases or []),
         "deepkoala_release": args.deepkoala_release,
         "refresh_kegg": bool(args.refresh_kegg),
         "eggnog_mmseqs": bool(args.eggnog_mmseqs),
     }
-
-
-ANNOTATE_DATABASES = ("kofam", "eggnog", "deepkoala", "dbcan")
-EXPORT_FORMATS = ("gff3", "genbank", "anvio", "kegg-mapper", "fasta")
 
 
 def downloaded_databases(database_dir, deepkoala_release="latest", eggnog_mode="diamond") -> list:
@@ -816,11 +1000,12 @@ def annotate_config(args) -> dict:
     Optional eggNOG settings are omitted when unset so the rules fall back to
     upstream defaults.
     """
+    database_dir = resolve_database_dir(args.database_dir)
     config = {
-        "database_dir": args.database_dir,
+        "database_dir": database_dir,
         "output_dir": args.output_dir,
         "databases": list(args.databases if args.databases is not None
-                          else downloaded_databases(args.database_dir, args.deepkoala_release, args.eggnog_mode)),
+                          else downloaded_databases(database_dir, args.deepkoala_release, args.eggnog_mode)),
         "threads": args.threads,
         "skip_bitscore_heuristic": args.skip_bitscore_heuristic,
         "no_hmmer_prefiltering": args.no_hmmer_prefiltering,
@@ -882,95 +1067,6 @@ def annotate_config(args) -> dict:
     return config
 
 
-def load_profile(profile: Path) -> dict:
-    """Settings of a Snakemake profile directory's config.yaml."""
-    import yaml
-
-    with open(profile / "config.yaml", encoding="utf-8") as handle:
-        try:
-            settings = yaml.safe_load(handle) or {}
-        except yaml.YAMLError as exc:
-            raise ValueError(f"invalid YAML in {profile / 'config.yaml'}: {exc}") from exc
-    if not isinstance(settings, dict):
-        raise ValueError(f"{profile / 'config.yaml'} must be a mapping of Snakemake options")
-    return settings
-
-
-def _resource_pairs(value) -> dict:
-    """A profile resource setting (mapping, list or string of name=value) as a dict."""
-    if not value:
-        return {}
-    if isinstance(value, dict):
-        return {str(name): str(item) for name, item in value.items()}
-    if isinstance(value, str):
-        value = value.split()
-    pairs = {}
-    for item in value:
-        name, sep, expression = str(item).partition("=")
-        if not sep:
-            raise ValueError(f"resource setting {item!r} is not name=value")
-        pairs[name] = expression
-    return pairs
-
-
-def profile_default_resources(profile: Path) -> dict:
-    """`default-resources` of a Snakemake profile as {name: expression}."""
-    return _resource_pairs(load_profile(profile).get("default-resources"))
-
-
-def check_slurm_extra(profile: Path) -> None:
-    """Reject `slurm_extra` options the Slurm executor manages itself.
-
-    The plugin raises for these (e.g. --comment, --qos, --mem) only once it tries
-    to submit, and the controller then waits forever instead of exiting.
-    """
-    import re
-
-    try:
-        from snakemake_executor_plugin_slurm.validation import get_forbidden_slurm_options
-    except ImportError:
-        return
-    settings = load_profile(profile)
-    extras = [("default-resources", _resource_pairs(settings.get("default-resources")).get("slurm_extra"))]
-    rule_resources = settings.get("set-resources") or {}
-    if isinstance(rule_resources, dict):
-        for rule, values in rule_resources.items():
-            extras.append((f"set-resources {rule}", _resource_pairs(values).get("slurm_extra")))
-    else:
-        for item in ([rule_resources] if isinstance(rule_resources, str) else rule_resources):
-            target, _, expression = str(item).partition("=")
-            if target.endswith(":slurm_extra"):
-                extras.append((f"set-resources {target.split(':')[0]}", expression))
-    for where, extra in extras:
-        if not extra:
-            continue
-        for pattern, option in get_forbidden_slurm_options().items():
-            if re.search(pattern, extra):
-                raise ValueError(
-                    f"slurm_extra in {where} sets the {option} ({extra}), which the Slurm executor manages; "
-                    "use the matching kolach option or profile resource instead")
-
-
-def slurm_arguments(args) -> list:
-    """Snakemake arguments that submit each non-local rule as its own Slurm job."""
-    profile = Path(args.slurm_profile).expanduser().resolve() if args.slurm_profile else SLURM_PROFILE
-    # A command-line --default-resources replaces the profile's whole map, so the
-    # profile's own defaults are carried over. Snakemake evaluates resource values
-    # as Python, so account and partition are quoted to stay literal strings
-    # (e.g. a partition named 'all' or an account '0123').
-    check_slurm_extra(profile)
-    resources = profile_default_resources(profile)
-    resources["slurm_account"] = repr(args.slurm_account)
-    if args.slurm_partition:
-        resources["slurm_partition"] = repr(args.slurm_partition)
-    return [
-        "--executor", "slurm",
-        "--jobs", str(args.jobs or DEFAULT_SLURM_JOBS),
-        "--workflow-profile", str(profile),
-        "--default-resources", *(f"{name}={value}" for name, value in resources.items()),
-    ]
-
-
 def annotate_input_spec(args) -> tuple[list[dict], str]:
     """The genomes `annotate` runs on and their input type: ``([{name, fasta}], 'genome'|'protein')``.
 
@@ -996,113 +1092,24 @@ def annotate_inputs(args) -> list[dict]:
     return genomes
 
 
-def check_kegg_module_cache(database_dir) -> None:
-    """Fail before launching the workflow if `kegg_modules.json` is missing or invalid."""
-    from kolach.metabolism.modules import MODULES_CACHE, load_kegg_modules
-
-    cache = Path(database_dir).expanduser() / MODULES_CACHE
-    download_cmd = f"kolach download --databases dbcan graftm --database-dir {database_dir}"
-    if not cache.is_file():
-        raise ValueError(f"KEGG module cache {cache} is missing. Run `{download_cmd}`.")
-    try:
-        load_kegg_modules(cache)
-    except ValueError as exc:
-        raise ValueError(f"{exc}. Remove the invalid cache and run `{download_cmd}`.") from exc
-
-
-def check_kegg_maps_cache(database_dir) -> None:
-    """Fail before launching the workflow if `kegg_maps.json` is missing or invalid."""
-    from kolach.kegg.maps import MAPS_CACHE, load_kegg_maps
-
-    cache = Path(database_dir).expanduser() / MAPS_CACHE
-    download_cmd = f"kolach download --refresh-kegg --database-dir {database_dir}"
-    if not cache.is_file():
-        raise ValueError(f"KEGG map cache {cache} is missing. Run `{download_cmd}`.")
-    load_kegg_maps(cache)
-
-
-def check_annotation_dependencies(databases, specialisations=False, genome=False) -> None:
-    """Fail before launching the workflow if a selected method cannot run."""
-    if genome:
-        importlib.import_module("kolach.methods.prodigal").check_dependencies()
-    for db in databases:
-        importlib.import_module(f"kolach.methods.{db}").check_dependencies()
-    if specialisations:
-        importlib.import_module("kolach.methods.graftm").check_dependencies()
-
-
-def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, config_dir=None,
-                 extra_args=()) -> int:
-    """Run a bundled Snakefile with `config` passed as a JSON config file.
-
-    A config file (rather than `--config key=value`) keeps values typed and stops
-    Snakemake from YAML-parsing paths and strings into other types.
-
-    With `slurm_args`, heavy rules are submitted as Slurm jobs and `cores` only
-    covers the local rules. Those jobs re-read the config file on other nodes, so
-    it is written to `config_dir` (a shared directory) rather than /tmp, under a
-    per-run name so another invocation cannot overwrite it mid-run. `extra_args`
-    are passed to Snakemake unchanged (e.g. `--forcerun`).
-    """
-    if not shutil.which("snakemake"):
-        raise FileNotFoundError(
-            "The 'snakemake' executable was not found in PATH. "
-            "Please activate the kolach conda environment."
-        )
-    snakefile_path = Path(__file__).parent / "workflows" / snakefile
-    if slurm_args:
-        config_dir = Path(config_dir).expanduser().resolve()
-        config_dir.mkdir(parents=True, exist_ok=True)
-        fd, config_path = tempfile.mkstemp(prefix=f"{Path(snakefile).stem}_config_", suffix=".json",
-                                           dir=config_dir)
-        os.chmod(config_path, 0o644)
-    else:
-        fd, config_path = tempfile.mkstemp(prefix="kolach_config_", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, indent=2)
-        cmd = ["snakemake", "-s", str(snakefile_path), *extra_args]
-        if not slurm_args:
-            cmd += ["--cores", str(cores), "--configfile", config_path]
-            return subprocess.run(cmd).returncode
-        cmd += ["--local-cores", str(cores), *slurm_args, "--configfile", config_path]
-        return run_controller(cmd)
-    finally:
-        Path(config_path).unlink(missing_ok=True)
-
-
-def run_controller(cmd) -> int:
-    """Run a Slurm-executor Snakemake, cancelling its jobs if kolach is terminated.
-
-    On SIGTERM (scancel, or the controller job reaching its walltime) Snakemake
-    would keep waiting for its submitted jobs. SIGINT makes it cancel them and
-    release its lock, so a later run of the same command can resume.
-    """
-    import signal
-
-    process = subprocess.Popen(cmd)
-
-    def interrupt(signum, frame):
-        process.send_signal(signal.SIGINT)
-
-    previous = signal.signal(signal.SIGTERM, interrupt)
-    try:
-        while True:
-            try:
-                return process.wait()
-            except KeyboardInterrupt:
-                # Ctrl-C reaches Snakemake too; keep waiting for its cleanup.
-                continue
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-
-
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    configure_logging(quiet=args.quiet, debug=args.debug)
+
+    if hasattr(args, "database_dir"):
+        explicit_db = args.database_dir
+        args.database_dir = resolve_database_dir(args.database_dir)
+        if explicit_db is None and args.database_dir is not None:
+            logger.debug("Using database directory from %s: %s", KOLACH_DB_ENV, args.database_dir)
+
+    if args.command in ("download", "annotate", "pathway", "report") and not args.database_dir:
+        parser.error(f"--database-dir is required (or set the {KOLACH_DB_ENV} environment variable)")
 
     if args.command == "integrate" and args.add_pathways and not args.database_dir:
-        parser.error("integrate --add-pathways requires --database-dir")
+        parser.error(
+            f"integrate --add-pathways requires --database-dir (or set the {KOLACH_DB_ENV} environment variable)"
+        )
 
     if args.command == "annotate":
         if not (args.add_specialisations or args.add_report or args.add_genome_plot) and args.genome_id:
@@ -1146,7 +1153,7 @@ def main(argv=None):
             if not args.databases:
                 parser.error(f"no annotation databases found in {args.database_dir}; run `kolach download` "
                              "or pass --databases")
-            print(f"kolach annotate: using downloaded databases: {' '.join(args.databases)}", file=sys.stderr)
+            logger.info("using downloaded databases: %s", " ".join(args.databases))
 
     slurm_args = None
     if args.command in ("download", "annotate"):
@@ -1185,8 +1192,10 @@ def main(argv=None):
             except (OSError, ValueError) as exc:
                 if not args.dry_run:
                     parser.exit(1, f"kolach download: error: {exc}\n")
-                print(f"kolach download: warning: could not resolve the DeepKOALA release ({exc}); "
-                      f"previewing it as '{args.deepkoala_release}'", file=sys.stderr)
+                logger.warning(
+                    "could not resolve the DeepKOALA release (%s); previewing it as '%s'",
+                    exc, args.deepkoala_release,
+                )
             config["deepkoala_release_resolved"] = True
         # A download is done when its files exist: without mtime-only triggers, a
         # kolach upgrade that edits a rule would re-download (and need network).
@@ -1217,8 +1226,9 @@ def main(argv=None):
         from kolach.analysis.integrate import read_fasta_ids
 
         if args.prodigal_chunksize is not None:
-            print("kolach annotate: warning: --prodigal-chunksize is deprecated and ignored "
-                  "(pyrodigal schedules contigs directly)", file=sys.stderr)
+            logger.warning(
+                "--prodigal-chunksize is deprecated and ignored (pyrodigal schedules contigs directly)"
+            )
         config = annotate_config(args)
         try:
             if args.add_specialisations:
@@ -1272,18 +1282,18 @@ def main(argv=None):
             try:
                 qc_summary = compute_qc_summary(args.output_dir, include_specialisations=args.add_specialisations)
             except (OSError, ValueError) as exc:
-                print(f"kolach annotate: warning: could not compute QC summary: {exc}", file=sys.stderr)
+                logger.warning("could not compute QC summary: %s", exc)
             try:
                 write_run_manifest(manifest, config, argv=sys.argv if argv is None else ["kolach", *argv],
                                    genomes=args.genomes, input_type=args.input_type,
                                    qc_summary=qc_summary)
             except (OSError, ValueError) as exc:
                 # The annotations are complete; a failed manifest must not hide that.
-                print(f"kolach annotate: warning: could not write {manifest}: {exc}", file=sys.stderr)
+                logger.warning("could not write %s: %s", manifest, exc)
             else:
-                print(f"[kolach] Wrote run manifest to {manifest}", file=sys.stderr)
+                logger.info("Wrote run manifest to %s", manifest)
             if qc_summary is not None:
-                print(format_qc_summary(qc_summary), file=sys.stderr)
+                logger.info("%s", format_qc_summary(qc_summary))
 
     elif args.command == "integrate":
         from kolach.analysis.integrate import integrate_annotations
@@ -1372,7 +1382,9 @@ def main(argv=None):
         if not args.groups and not (args.metadata and args.group_column):
             parser.error("provide either --groups or both --metadata and --group-column")
         if "pathway" in args.features and not args.database_dir:
-            parser.error("--features pathway requires --database-dir")
+            parser.error(
+                f"--features pathway requires --database-dir (or set the {KOLACH_DB_ENV} environment variable)"
+            )
         try:
             annotation_table, metabolic_pathways, modules_table, cazy_substrates_table = resolve_compare_inputs(
                 annotation_dir=args.annotation_dir,

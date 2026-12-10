@@ -625,7 +625,7 @@ class TestSlurmExecutor(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch("shutil.which", return_value="/bin/snakemake"), \
-                mock.patch.object(cli, "run_controller", fake_controller):
+                mock.patch("kolach.run.workflow.run_controller", fake_controller):
             config_dir = Path(tmp) / "out" / ".kolach"
             slurm_args = ["--executor", "slurm", "--jobs", "2", "--default-resources", "slurm_account='A'"]
             code = cli.run_workflow("annotate.smk", {"threads": 2}, cores=3, slurm_args=slurm_args,
@@ -990,6 +990,171 @@ class TestNewCliFeatures(unittest.TestCase):
                 cli.main(args)
             self.assertEqual(run.call_args.kwargs["extra_args"], ["--rerun-triggers", "mtime", "-n"])
             self.assertTrue(marker.is_file())
+
+
+class TestKolachDbEnvAndCliArch(unittest.TestCase):
+    def test_workflow_helpers_are_reexported_from_run_workflow(self):
+        from kolach.run import workflow
+
+        for name in (
+            "SLURM_PROFILE",
+            "DEFAULT_SLURM_JOBS",
+            "load_profile",
+            "profile_default_resources",
+            "check_slurm_extra",
+            "slurm_arguments",
+            "run_workflow",
+            "run_controller",
+            "check_kegg_module_cache",
+            "check_kegg_maps_cache",
+            "check_annotation_dependencies",
+        ):
+            self.assertIs(getattr(cli, name), getattr(workflow, name), name)
+
+    def test_kolach_db_fallback_across_subcommands(self):
+        with mock.patch.dict(os.environ, {"KOLACH_DB": "/env/kolach-db"}, clear=False):
+            # download
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(["download", "-d", "kofam"])
+            self.assertEqual(run.call_args.args[1]["database_dir"], "/env/kolach-db")
+
+            # explicit -D overrides KOLACH_DB
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(["download", "-D", "/explicit/db", "-d", "kofam"])
+            self.assertEqual(run.call_args.args[1]["database_dir"], "/explicit/db")
+
+            # annotate
+            with mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["annotate", "-p", "p.faa", "-d", "kofam"])
+            self.assertEqual(run.call_args.args[1]["database_dir"], "/env/kolach-db")
+
+            # integrate (with --add-pathways)
+            with mock.patch("kolach.analysis.integrate.integrate_annotations") as integ, \
+                    mock.patch("kolach.kegg.pathways.annotate_pathways") as pathw:
+                cli.main(["integrate", "-o", "out.tsv", "-P"])
+            self.assertEqual(integ.call_args.kwargs["database_dir"], "/env/kolach-db")
+            self.assertEqual(pathw.call_args.kwargs["database_dir"], "/env/kolach-db")
+
+            # pathway
+            with mock.patch("kolach.kegg.pathways.annotate_pathways") as pathw:
+                cli.main(["pathway", "-a", "ann.tsv", "-o", "out.tsv"])
+            self.assertEqual(pathw.call_args.kwargs["database_dir"], "/env/kolach-db")
+
+            # report
+            with mock.patch("kolach.report.viewer.build_report", return_value=Path("r.html")) as build_rep, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["report", "-a", "run_dir"])
+            self.assertEqual(build_rep.call_args.args[1], "/env/kolach-db")
+
+            # plot-genome
+            with mock.patch("kolach.report.viewer.build_genome_plot", return_value=Path("p.html")) as build_plot, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["plot-genome", "-a", "run_dir"])
+            self.assertEqual(build_plot.call_args.args[1], "/env/kolach-db")
+
+            # compare (--features pathway)
+            with mock.patch("kolach.analysis.compare.resolve_compare_inputs",
+                            return_value=("ann.tsv", None, None, None)), \
+                    mock.patch("kolach.analysis.compare.compare_groups") as cmp_mock:
+                cli.main(["compare", "-d", "run_dir", "-g", "groups.tsv", "-f", "pathway", "-o", "cmp_out"])
+            self.assertEqual(cmp_mock.call_args.kwargs["database_dir"], "/env/kolach-db")
+
+            # check
+            with mock.patch("kolach.run.check.run_checks", return_value={"exit_code": 0}) as check_mock, \
+                    mock.patch("kolach.run.check.format_check_report", return_value="ok"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["check"])
+            self.assertEqual(check_mock.call_args.kwargs["database_dir"], "/env/kolach-db")
+
+            # specialise
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                run_dir = root / "run"
+                (run_dir / "annotations").mkdir(parents=True)
+                (run_dir / "metabolism").mkdir(parents=True)
+                (run_dir / "annotations" / "kolach_annotations.tsv").write_text("gene_id\taccepted_ko\ng1\tK00001\n")
+                (run_dir / "metabolism" / "kolach_graftm_markers.tsv").write_text(
+                    "gene_id\tstatus\trefined_feature\tgate_ko\tgate_source\n"
+                )
+                with mock.patch("kolach.metabolism.specialise.specialise",
+                                return_value={"specialisations": root / "out" / "s.tsv"}) as spec, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    cli.main(["specialise", "-a", str(run_dir), "-o", str(root / "out"), "-i", "mag1"])
+                self.assertEqual(spec.call_args.kwargs["database_dir"], "/env/kolach-db")
+
+    def test_missing_database_dir_and_kolach_db_reports_both(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "KOLACH_DB"}
+        cases = [
+            ["download", "-d", "kofam"],
+            ["annotate", "-p", "p.faa", "-d", "kofam"],
+            ["pathway", "-a", "ann.tsv", "-o", "out.tsv"],
+            ["report", "-a", "run_dir"],
+            ["integrate", "-o", "out.tsv", "-P"],
+            ["compare", "-a", "ann.tsv", "-g", "groups.tsv", "-f", "pathway", "-o", "cmp_out"],
+        ]
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            for argv in cases:
+                with self.subTest(argv=argv), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
+                        self.assertRaises(SystemExit) as exit_:
+                    cli.main(argv)
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn("--database-dir", err.getvalue())
+                self.assertIn("KOLACH_DB", err.getvalue())
+
+    def test_root_quiet_and_debug_flags_and_logging_behavior(self):
+        # Root -q and -d do not conflict with annotate's -q (--slurm-partition) or -d (--databases).
+        args = parse("-q", "annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-x", "slurm", "-A", "A", "-q", "cpu")
+        self.assertTrue(args.quiet)
+        self.assertFalse(args.debug)
+        self.assertEqual(args.databases, ["kofam"])
+        self.assertEqual(args.slurm_partition, "cpu")
+
+        # -q and -d are mutually exclusive on the root parser.
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse("-q", "-d", "check")
+
+        # -q suppresses INFO log messages on stderr; -d emits DEBUG messages.
+        with tempfile.TemporaryDirectory() as tmp:
+            TestDatabaseDetection.make_db(tmp, ["kofam"])
+            with mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
+                    mock.patch.object(cli, "run_workflow", return_value=0), \
+                    contextlib.redirect_stderr(io.StringIO()) as err_quiet:
+                cli.main(["-q", "annotate", "-p", "p.faa", "-D", tmp])
+            self.assertNotIn("using downloaded databases", err_quiet.getvalue())
+
+            with mock.patch.dict(os.environ, {"KOLACH_DB": tmp}, clear=False), \
+                    mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
+                    mock.patch.object(cli, "run_workflow", return_value=0), \
+                    contextlib.redirect_stderr(io.StringIO()) as err_debug:
+                cli.main(["-d", "annotate", "-p", "p.faa"])
+            self.assertIn("DEBUG", err_debug.getvalue())
+            self.assertIn("KOLACH_DB", err_debug.getvalue())
+
+    def test_grouped_help_and_examples_and_kolach_db_docs(self):
+        parser = cli.build_parser()
+        main_help = parser.format_help()
+        self.assertIn("Examples:", main_help)
+        self.assertIn("KOLACH_DB", main_help)
+
+        subparsers = parser._subparsers._group_actions[0].choices
+        for name in ("download", "annotate", "integrate", "compare", "report", "export", "check"):
+            help_text = subparsers[name].format_help()
+            self.assertIn("Examples:", help_text, name)
+        for name in ("download", "annotate", "integrate", "pathway", "specialise", "report",
+                     "plot-genome", "compare", "check"):
+            help_text = subparsers[name].format_help()
+            self.assertIn("KOLACH_DB", help_text, name)
+
+        annotate_help = subparsers["annotate"].format_help()
+        for heading in ("Inputs:", "Gene prediction (pyrodigal):", "Databases:", "Tool options:",
+                        "Consensus & pathways:", "Outputs & downstream analyses:", "Slurm execution:"):
+            self.assertIn(heading, annotate_help)
 
 
 if __name__ == "__main__":

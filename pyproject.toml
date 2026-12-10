@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "kolach"
-version = "0.2.1"
+dynamic = ["version"]
 description = "Assign KEGG Orthology identifiers to proteins."
 requires-python = ">=3.11"
 dependencies = [
@@ -38,6 +38,9 @@ where = ["src"]
 "kolach" = ["workflows/*.smk", "workflows/rules/*.smk", "workflows/profiles/*/config.yaml"]
 "kolach.report" = ["data/*.html", "data/*.js", "data/*.txt"]
 "kolach.metabolism" = ["data/*.tsv", "data/*.json", "data/LICENSE.GPL-3.0", "data/dram_rules/*"]
+
+[tool.setuptools_scm]
+fallback_version = "0.2.1"
 
 [tool.ruff]
 # Frozen copy of the previous integrate module used as a parity oracle.
