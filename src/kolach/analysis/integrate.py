@@ -1,23 +1,31 @@
 """Integrate KOfam, DeepKOALA and eggNOG evidence into one KO call per gene.
 
-The input adapters retain the best hit for each tool, gene and KO. They use
-pandas to parse the tool tables and scores, and Polars to parse E-values.
-`decide_gene` disambiguates eggNOG seed groups and resolves consensus in Python.
-Polars joins those decisions to the tool metrics and evidence. Integration
-returns both tables with the same text and missing-value marker as the TSVs.
+The input adapters retain the best hit for each tool, gene and KO, parsing
+tool tables and numeric metrics directly into Polars. `decide_gene`
+disambiguates eggNOG seed groups and resolves consensus in Python. Polars
+joins those decisions to the tool metrics and evidence. Integration returns
+both tables with the same text and missing-value marker as the TSVs.
 """
 
+import bz2
 from collections import Counter
+from contextlib import ExitStack, contextmanager
+import csv
 from dataclasses import dataclass, field
+import gzip
+import io
 from itertools import groupby, islice
+import lzma
 import math
 from operator import itemgetter
 from pathlib import Path
 import re
+import tarfile
+from threading import Lock
 from typing import NamedTuple, Optional, Union
 import warnings
+import zipfile
 
-import pandas as pd
 import polars as pl
 
 from kolach.methods.dbcan import (
@@ -157,18 +165,155 @@ def resolve_definition_for_kos(kos, ko_definitions: dict, evidence_definitions: 
 
 # 1. Read: tool tables -> hits
 
-def _read_tool_table(source, **options) -> pl.DataFrame:
-    """A tool's table parsed by pandas.read_csv as text, as a polars table (null for missing cells).
+_NA_VALUES = frozenset({
+    "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan",
+    "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
+})
+_CSV_FIELD_LIMIT_LOCK = Lock()
 
-    pandas' parser defines how the tools' tables have always been read, and
-    irregular ones depend on it: its missing-value tokens (NA, null, ...),
-    compression inferred from the name, whitespace-only lines skipped, short
-    rows padded, a longer first row taken as an index, repeated column names
-    renamed (x.1). The table goes to polars right away.
+
+@contextmanager
+def _open_tool_source(source):
+    """Open a tool table or the single member of an archive as UTF-8 text."""
+    path = Path(source)
+    suffix = path.suffix.lower()
+    with ExitStack() as stack:
+        if suffix == ".zip":
+            archive = stack.enter_context(zipfile.ZipFile(path))
+            members = [info for info in archive.infolist() if not info.is_dir()]
+            open_member = archive.open
+        elif path.name.lower().endswith((".tar", ".tar.gz", ".tar.bz2", ".tar.xz")):
+            archive = stack.enter_context(tarfile.open(path))
+            members = [member for member in archive if member.isfile()]
+            open_member = archive.extractfile
+        else:
+            opener = {".gz": gzip.open, ".gzip": gzip.open, ".bz2": bz2.open,
+                      ".xz": lzma.open, ".lzma": lzma.open}.get(suffix, open)
+            yield stack.enter_context(opener(path, "rt", encoding="utf-8-sig", newline=""))
+            return
+
+        if len(members) != 1:
+            raise ValueError(f"Expected one table in archive '{path}', found {len(members)} files")
+        stream = open_member(members[0])
+        yield stack.enter_context(io.TextIOWrapper(stream, encoding="utf-8-sig", newline=""))
+
+
+def _dedupe_columns(names: list[str]) -> list[str]:
+    """Rename repeated column names as name.1, name.2, ..., matching historical table parsing."""
+    seen: set[str] = set()
+    counts: dict[str, int] = {}
+    result: list[str] = []
+    for name in names:
+        candidate = name
+        while candidate in seen:
+            counts[name] = counts.get(name, 0) + 1
+            candidate = f"{name}.{counts[name]}"
+        seen.add(candidate)
+        result.append(candidate)
+    return result
+
+
+def _iter_tsv_lines(handle, skiprows: Optional[set[int]] = None):
+    """Yield physical lines from `handle`, skipping `skiprows` and unquoted blank/space-only lines.
+
+    Raises ValueError if the stream ends inside an unterminated quoted field.
     """
-    frame = pd.read_csv(source, sep="\t", dtype=str, **options)
-    return pl.DataFrame({name: pl.Series(frame[name].where(frame[name].notna(), None).tolist(), dtype=pl.String)
-                         for name in frame.columns})
+    state = 0  # 0=START_FIELD, 1=IN_UNQUOTED, 2=IN_QUOTED, 3=AFTER_QUOTE
+    for index, line in enumerate(handle):
+        if skiprows is not None and index in skiprows:
+            continue
+        if state != 2 and not line.strip(" \r\n"):
+            continue
+        if state == 2 or '"' in line:
+            for ch in line:
+                if state == 0:
+                    if ch == '"':
+                        state = 2
+                    elif ch not in "\t\r\n":
+                        state = 1
+                elif state == 1:
+                    if ch in "\t\r\n":
+                        state = 0
+                elif state == 2:
+                    if ch == '"':
+                        state = 3
+                else:
+                    if ch == '"':
+                        state = 2
+                    elif ch in "\t\r\n":
+                        state = 0
+                    else:
+                        state = 1
+        yield line
+    if state == 2:
+        raise ValueError("EOF inside string")
+
+
+def _read_tool_table(source, *, header: Optional[int] = 0, names: Optional[list[str]] = None,
+                     skiprows: Optional[list[int]] = None) -> pl.DataFrame:
+    """Read a tool's tab-separated table as a polars table of strings (null for missing cells).
+
+    Preserves the historical handling of irregular tool tables: missing-value
+    tokens (NA, null, ...), compression inferred from the filename, blank and
+    space-only lines skipped, short rows padded, a wider first data row treated
+    as leading index columns, repeated header names suffixed (x.1), and
+    unterminated quotes or wider later rows rejected.
+    """
+    if names is not None and len(set(names)) != len(names):
+        raise ValueError("Duplicate names are not allowed.")
+    skip = set(skiprows) if skiprows is not None else None
+
+    def _parse(handle) -> pl.DataFrame:
+        reader = csv.reader(_iter_tsv_lines(handle, skip), delimiter="\t")
+        if names is not None:
+            columns = list(names)
+        else:
+            raw_header = next(reader, None)
+            if raw_header is None:
+                raise ValueError("No columns to parse from file")
+            columns = _dedupe_columns(raw_header)
+        n_cols = len(columns)
+        col_data: list[list[Optional[str]]] = [[] for _ in range(n_cols)]
+        index_cols: Optional[int] = None
+        expected_width = n_cols
+        na = _NA_VALUES
+        for row in reader:
+            if not row:
+                continue
+            width = len(row)
+            if index_cols is None:
+                index_cols = max(0, width - n_cols)
+                expected_width = n_cols + index_cols
+            elif width > expected_width:
+                raise ValueError(f"Expected {expected_width} fields, saw {width}")
+            for i in range(n_cols):
+                pos = index_cols + i
+                cell = row[pos] if pos < width else ""
+                col_data[i].append(None if cell in na else cell)
+        return pl.DataFrame({name: pl.Series(values, dtype=pl.String)
+                             for name, values in zip(columns, col_data)})
+
+    def parse(handle):
+        start = handle.tell()
+        try:
+            return _parse(handle)
+        except csv.Error as exc:
+            if not str(exc).startswith("field larger than field limit"):
+                raise
+            # csv's field limit is process-wide. Raise it only for the retry,
+            # then restore the caller's limit before another retry can begin.
+            with _CSV_FIELD_LIMIT_LOCK:
+                previous = csv.field_size_limit(2**31 - 1)
+                try:
+                    handle.seek(start)
+                    return _parse(handle)
+                finally:
+                    csv.field_size_limit(previous)
+
+    if isinstance(source, (str, Path)):
+        with _open_tool_source(source) as handle:
+            return parse(handle)
+    return parse(source)
 
 
 def _named(table: pl.DataFrame, aliases: dict, *, legacy: dict, normalise=str.lower) -> pl.DataFrame:
@@ -185,24 +330,34 @@ def _named(table: pl.DataFrame, aliases: dict, *, legacy: dict, normalise=str.lo
 
 
 def _parse_numbers(table: pl.DataFrame, scores: list[str], evalues: tuple[str, ...] = ()) -> pl.DataFrame:
-    """Keep the historical pandas score rounding and parse E-values with correct rounding.
+    """Parse score and E-value columns to numbers with exact IEEE-754 rounding.
 
-    A literal that overflows (e.g. 1e400) is missing, as the historical reader
-    had it; 'inf' itself stays infinite.
+    All-integer score columns stay integer (Int64/UInt64) so values outside
+    Float64's exact integer range keep every digit. A literal that overflows
+    (e.g. 1e400) is missing; 'inf' itself stays infinite.
     """
-    def score(column):
-        if column not in table.columns:
-            return pl.lit(None, pl.Float64).alias(column)
-        numbers = pd.to_numeric(table[column].to_numpy(), errors="coerce")
-        return pl.Series(column, numbers, nan_to_null=True)
-
-    def evalue(column):
-        if column not in table.columns:
-            return pl.lit(None, pl.Float64).alias(column)
-        text = pl.col(column).str.strip_chars(" \t\n\r\x0b\x0c")  # the whitespace pandas' number parser skips
+    def parse_float(column: str) -> pl.Expr:
+        text = pl.col(column).str.strip_chars(" \t\n\r\x0b\x0c")
         value = text.cast(pl.Float64, strict=False)
         overflowed = value.is_infinite() & ~text.str.to_lowercase().str.contains("inf")
         return pl.when(value.is_nan() | overflowed).then(None).otherwise(value).alias(column)
+
+    def score(column: str):
+        if column not in table.columns:
+            return pl.lit(None, pl.Float64).alias(column)
+        series = table[column]
+        if series.len() > 0 and series.null_count() == 0:
+            stripped = series.str.strip_chars(" \t\n\r\x0b\x0c")
+            for int_dtype in (pl.Int64, pl.UInt64):
+                parsed = stripped.cast(int_dtype, strict=False)
+                if parsed.null_count() == 0:
+                    return parsed.alias(column)
+        return parse_float(column)
+
+    def evalue(column: str):
+        if column not in table.columns:
+            return pl.lit(None, pl.Float64).alias(column)
+        return parse_float(column)
 
     return table.with_columns(*(score(name) for name in scores), *(evalue(name) for name in evalues))
 

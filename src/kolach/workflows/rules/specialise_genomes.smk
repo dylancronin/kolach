@@ -13,9 +13,6 @@ SPECIALISATION_FILES = [
 ]
 if WRITE_MATRICES:
     SPECIALISATION_FILES.append(MODULES_MATRIX)
-# With several genomes the CLI rejects a map: each genome is its own run.
-GENE_GENOME_MAP = (str(Path(config["gene_genome_map"]).expanduser().resolve())
-                   if config.get("gene_genome_map") and not MULTI_GENOME else None)
 # Rule data are inputs so edits to bundled definitions trigger a rerun.
 SPECIALISATION_RULES = sorted(str(path) for path in DATA_DIR.rglob("*") if path.is_file())
 GENOME_ID = config.get("genome_id")
@@ -33,7 +30,6 @@ rule specialise_genomes:
     input:
         annotations=run_output("kolach_annotations.tsv"),
         markers=run_output("kolach_graftm_markers.tsv"),
-        genome_map=[GENE_GENOME_MAP] if GENE_GENOME_MAP else [],
         metadata=[METADATA_PATH] if METADATA_PATH else [],
         graftm_manifest=f"{GRAFTM_DIR}/manifest.json",
         kegg_modules=str(DB_DIR / MODULES_CACHE),
@@ -44,7 +40,6 @@ rule specialise_genomes:
         # Config used only inside run is invisible to Snakemake's change tracking.
         # Several genomes: each genome's run is specialised on its own, as that genome.
         genome_id=(lambda wildcards: wildcards.genome) if MULTI_GENOME else GENOME_ID,
-        genome_map=GENE_GENOME_MAP,
         metadata_path=METADATA_PATH,
         database_dir=str(DB_DIR),
         include_signature=INCLUDE_SIGNATURE,
@@ -54,7 +49,6 @@ rule specialise_genomes:
             input.annotations, annotation_directory(input.annotations),
             organized=not MULTI_GENOME,
             genome_id=params.genome_id,
-            gene_genome_map=params.genome_map,
             markers=input.markers,
             cazy_from_dbcan=True,
             graftm_manifest=input.graftm_manifest,

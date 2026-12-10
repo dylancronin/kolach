@@ -36,9 +36,11 @@ class TestInputs(unittest.TestCase):
         self.assertEqual([genome["name"] for genome in named], ["mag_01", "mag_02"])
         with self.assertRaisesRegex(ValueError, "Two input FASTAs give the genome name 'mag'"):
             genomes.name_genomes(["a/mag.faa", "b/mag.fna"])
-        for bad in ("my mag.faa", "mag{1}.faa", "...fna", 'q"x.faa'):
+        for bad in ("my mag.faa", "mag{1}.faa", "...fna", 'q"x.faa', "-.faa"):
             with self.assertRaisesRegex(ValueError, "cannot be used"):
                 genomes.name_genomes([bad, "ok.faa"])
+        with self.assertRaisesRegex(ValueError, "are the same FASTA"):
+            genomes.name_genomes(["bins/mag.faa", "bins/../bins/mag.faa"])
 
     def test_prefixing_collisions_are_detected(self):
         genomes.check_combined_ids({"a": ["1", "2"], "b": ["1"]})

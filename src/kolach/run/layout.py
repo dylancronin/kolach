@@ -15,6 +15,7 @@ removed once the combined tables are written.
 from pathlib import Path
 
 ANNOTATIONS = "kolach_annotations.tsv"
+GENOME_SUMMARY = "kolach_genome_summary.tsv"
 ANNOTATIONS_DIR = "annotations"
 METABOLISM_DIR = "metabolism"
 VISUALIZATIONS_DIR = "visualizations"
@@ -26,6 +27,7 @@ PER_GENOME_DIR = ".per_genome"
 _SINGLE_STEP_PATHS = {
     ANNOTATIONS: f"{ANNOTATIONS_DIR}/{ANNOTATIONS}",
     "kolach_evidence.tsv": f"{ANNOTATIONS_DIR}/kolach_evidence.tsv",
+    GENOME_SUMMARY: f"{ANNOTATIONS_DIR}/{GENOME_SUMMARY}",
     ".kolach_annotations_raw.tsv": f"{ANNOTATIONS_DIR}/.kolach_annotations_raw.tsv",
     "kolach_metabolic_pathways.tsv": f"{METABOLISM_DIR}/kolach_metabolic_pathways.tsv",
     "kolach_cazy_substrates.tsv": f"{METABOLISM_DIR}/kolach_cazy_substrates.tsv",

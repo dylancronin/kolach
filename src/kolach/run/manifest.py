@@ -28,7 +28,7 @@ import tempfile
 from kolach import package_version
 from kolach.utils.download import set_default_permissions
 from kolach.run.genomes import GENE_TABLES, GENOME_TABLES, MARKERS_TABLE
-from kolach.run.layout import output_path
+from kolach.run.layout import GENOME_SUMMARY, output_path
 
 RUN_MANIFEST = "kolach_run.json"
 MANIFEST_VERSION = 1
@@ -236,7 +236,7 @@ def run_outputs(config: dict, predicted_genes: bool) -> list[str]:
         names += list(RAW_OUTPUTS)
     if predicted_genes:
         names += ["prodigal_proteins.faa", "prodigal_genes.fna", "prodigal_genes.gff"]
-    names += list(GENE_TABLES)
+    names += [*GENE_TABLES, GENOME_SUMMARY]
     if _truthy(config.get("add_specialisations")):
         tables = [name for name in GENOME_TABLES
                   if name != "kolach_kegg_module_matrix.tsv" or _truthy(config.get("write_matrices"))]
@@ -250,7 +250,7 @@ def output_records(config: dict, genomes, predicted_genes: bool) -> dict:
     """{path relative to the output directory: file record, or None if missing} for the run's outputs."""
     output_dir = Path(config["output_dir"]).expanduser().resolve()
     names = run_outputs(config, predicted_genes)
-    combined_names = {*GENE_TABLES, *GENOME_TABLES, MARKERS_TABLE, "kolach_specialisation_metadata.json"}
+    combined_names = {*GENE_TABLES, GENOME_SUMMARY, *GENOME_TABLES, MARKERS_TABLE, "kolach_specialisation_metadata.json"}
     if len(genomes) > 1:
         per_genome_names = [name for name in names if name not in combined_names]
         if _truthy(config.get("add_specialisations")) and _truthy(config.get("keep_tool_outputs")):
@@ -286,7 +286,6 @@ def build_run_manifest(config: dict, *, argv, genomes, input_type, qc_summary=_U
         "command": list(argv),
         "input_type": input_type,
         "inputs": [{"genome": genome["name"], **file_record(genome["fasta"])} for genome in genomes],
-        "gene_genome_map": _optional_file(config["gene_genome_map"]) if config.get("gene_genome_map") else None,
         "metadata": _optional_file(config["metadata"]) if config.get("metadata") else None,
         "settings": {key: value for key, value in config.items() if key != "genomes"},
         "databases": database_records(config),

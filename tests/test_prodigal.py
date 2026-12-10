@@ -108,6 +108,78 @@ class TestPyrodigal(unittest.TestCase):
             prodigal.predict_genes(no_genes, out_faa)
         self.assertFalse(out_faa.exists())
 
+    def test_meta_defaults_and_translation_table_options(self):
+        genome = self.root / "meta_opts.fna"
+        genome.write_text(f">c1\n{SYNTHETIC_ORF}\n>c2\n{SYNTHETIC_ORF_2}\n")
+
+        p_default = self.root / "default.faa"
+        p_explicit = self.root / "explicit.faa"
+        p_auto = self.root / "auto.faa"
+        p_t11 = self.root / "t11.faa"
+        p_t4 = self.root / "t4.faa"
+
+        prodigal.predict_genes(genome, p_default, threads=2)
+        prodigal.predict_genes(genome, p_explicit, threads=2, mode="meta", translation_table=None, closed_ends=False)
+        prodigal.predict_genes(genome, p_auto, threads=2, mode="meta", translation_table="auto", closed_ends=False)
+        prodigal.predict_genes(genome, p_t11, threads=2, mode="meta", translation_table=11)
+        prodigal.predict_genes(genome, p_t4, threads=2, mode="meta", translation_table=4)
+
+        self.assertEqual(p_default.read_text(), p_explicit.read_text())
+        self.assertEqual(p_default.read_text(), p_auto.read_text())
+        self.assertIn(">c1_1", p_t11.read_text())
+        self.assertIn(">c1_1", p_t4.read_text())
+
+    def test_single_mode_and_translation_tables_and_thread_independence(self):
+        # Single-mode training needs >= 20,000 bp; build a ~24 kb synthetic genome with clean ORFs.
+        long_orf = "ATG" + ("AAACCCGGGTTT" * 40) + "TAA"  # 486 bp
+        spacer = "ATATATATATATATATATAT"
+        contig_a = (long_orf + spacer) * 25
+        contig_b = (long_orf + spacer) * 25
+        genome = self.root / "single.fna"
+        genome.write_text(f">c1\n{contig_a}\n>c2\n{contig_b}\n")
+
+        p1 = self.root / "s1.faa"
+        p4 = self.root / "s4.faa"
+        p25 = self.root / "s25.faa"
+        prodigal.predict_genes(genome, p1, threads=1, mode="single", translation_table=11)
+        prodigal.predict_genes(genome, p4, threads=4, mode="single", translation_table=None)
+        prodigal.predict_genes(genome, p25, threads=2, mode="single", translation_table=25)
+
+        self.assertEqual(p1.read_text(), p4.read_text())
+        self.assertIn(">c1_1", p1.read_text())
+        self.assertIn(">c2_1", p1.read_text())
+        self.assertIn(">c1_1", p25.read_text())
+
+    def test_closed_ends_blocks_edge_partial_genes(self):
+        # A 360 bp coding frame with no start or stop codon runs off both contig edges.
+        edge_orf = "AAACCCGGGTTT" * 30
+        genome = self.root / "edge.fna"
+        genome.write_text(f">c1\n{edge_orf}\n")
+
+        open_faa = self.root / "open.faa"
+        prodigal.predict_genes(genome, open_faa, mode="meta", closed_ends=False)
+        self.assertIn(">c1_1", open_faa.read_text())
+
+        closed_faa = self.root / "closed.faa"
+        with self.assertRaisesRegex(ValueError, "predicted no proteins"):
+            prodigal.predict_genes(genome, closed_faa, mode="meta", closed_ends=True)
+        self.assertFalse(closed_faa.exists())
+
+    def test_invalid_mode_and_translation_table_options(self):
+        genome = self.root / "g.fna"
+        genome.write_text(f">c1\n{SYNTHETIC_ORF}\n")
+        with self.assertRaisesRegex(ValueError, "Unsupported prodigal mode"):
+            prodigal.predict_genes(genome, self.root / "o.faa", mode="bad")
+        with self.assertRaisesRegex(ValueError, "Unsupported translation table"):
+            prodigal.predict_genes(genome, self.root / "o.faa", translation_table=99)
+        with self.assertRaisesRegex(ValueError, "not available in 'meta' mode"):
+            prodigal.predict_genes(genome, self.root / "o.faa", mode="meta", translation_table=25)
+        with self.assertRaisesRegex(ValueError, "only supported in 'meta' mode"):
+            prodigal.predict_genes(genome, self.root / "o.faa", mode="single", translation_table="auto")
+        # Too short for single-mode training (<20,000 bp) raises a clear ValueError.
+        with self.assertRaisesRegex(ValueError, "single-mode training failed"):
+            prodigal.predict_genes(genome, self.root / "o.faa", mode="single", translation_table=11)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -561,13 +561,15 @@ else:
         self.assertTrue(summary.exists())
         self.assertIn("dbcan_id", summary.read_text().splitlines()[0])
         self.assertEqual({path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()},
-                         {"annotations/kolach_annotations.tsv", "annotations/kolach_evidence.tsv", "kolach_run.json"})
+                         {"annotations/kolach_annotations.tsv", "annotations/kolach_evidence.tsv",
+                          "annotations/kolach_genome_summary.tsv", "kolach_run.json"})
         manifest = json.loads((out / "kolach_run.json").read_text())
         self.assertEqual(manifest["databases"]["dbcan"]["download_manifest"],
                          json.loads((database / "dbcan" / "manifest.json").read_text())
                          if (database / "dbcan" / "manifest.json").is_file() else None)
         self.assertEqual(set(manifest["outputs"]), {summary.relative_to(out).as_posix(),
-                                                   evidence.relative_to(out).as_posix()})
+                                                   evidence.relative_to(out).as_posix(),
+                                                   "annotations/kolach_genome_summary.tsv"})
         with open(evidence) as handle:
             audit = list(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual(len(audit), 5)

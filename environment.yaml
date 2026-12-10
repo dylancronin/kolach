@@ -36,7 +36,6 @@ dependencies:
   # bioconda installs both, leaving `pip check` broken. 1.23.0 is consistent.
   - snakemake-interface-common<1.23.1
   - pytorch
-  - pandas
   - polars>=1.30,<2
   - scipy
   - tqdm

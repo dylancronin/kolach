@@ -12,7 +12,7 @@ from kolach import cli
 from kolach.kegg import maps as kegg_maps
 from kolach.report import viewer as report
 from kolach.run.layout import output_path
-from kolach.run.manifest import RUN_MANIFEST, file_record
+from kolach.run.manifest import RUN_MANIFEST
 from kolach.metabolism import cazy as cazy_rules
 from kolach.metabolism.evaluate import evaluate_pathway, load_rules
 from kolach.metabolism.specialise import DETAIL_COLUMNS, specialise
@@ -131,8 +131,13 @@ class FixtureMixin:
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write_run(self, annotations, evidence=(), modules=None):
-        write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"), ANNOTATION_HEADER, annotations)
+    def write_run(self, annotations, evidence=(), modules=None, genomes=None):
+        """`genomes` ({gene: genome}) embeds a genome column, as a multi-genome run does."""
+        header, rows = ANNOTATION_HEADER, annotations
+        if genomes is not None:
+            header = [ANNOTATION_HEADER[0], "genome", *ANNOTATION_HEADER[1:]]
+            rows = [[row[0], genomes[row[0]], *row[1:]] for row in annotations]
+        write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"), header, rows)
         write_tsv(output_path(self.run_dir, "kolach_evidence.tsv"), EVIDENCE_HEADER, evidence)
         if modules is not None:
             header = ["genome", "module_id", "module_name", "module_class", "is_signature", *report.MODULE_FIELDS]
@@ -337,9 +342,7 @@ class TestReport(FixtureMixin, unittest.TestCase):
         self.assertEqual(data["kos"]["K00844"], ["HK", "hexokinase", "2.7.1.1"])
         self.assertTrue(data["meta"]["has_modules"])
 
-    def test_organized_run_uses_recorded_map_and_default_gffs(self):
-        from kolach.run.manifest import sha256
-
+    def test_organized_run_uses_embedded_genomes_and_default_gffs(self):
         write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"),
                   ["gene_id", "genome", "source_gene_id", *ANNOTATION_HEADER[1:]],
                   [["a__c1_1", "a", "c1_1", "K00844", "-", "hexokinase", "single_tool", "kofam"],
@@ -356,16 +359,6 @@ class TestReport(FixtureMixin, unittest.TestCase):
         data = self.data(layout=True)
         self.assertEqual(data["genomes"], ["a", "b"])
         self.assertEqual(set(data["layout"]), {"a", "b"})
-        # A recorded external gene_genome_map that changed since the run is rejected.
-        mapping = self.dir / "recorded-map.tsv"
-        write_tsv(mapping, ["gene_id", "genome"], [["a__c1_1", "a"], ["b__c1_1", "b"]])
-        (self.run_dir / "kolach_run.json").write_text(json.dumps({
-            "inputs": [{"genome": "pooled"}],
-            "gene_genome_map": {"path": str(mapping), "sha256": sha256(mapping)},
-        }))
-        mapping.write_text(mapping.read_text().replace("a__c1_1\ta", "a__c1_1\tb"))
-        with self.assertRaisesRegex(ValueError, "Recorded gene-genome map .* has changed"):
-            self.data()
 
     def test_invalid_module_ids_are_rejected(self):
         self.write_run([["g1", "K00844", "-", "-", "unanimous", "kofam"]],
@@ -401,49 +394,45 @@ class TestReport(FixtureMixin, unittest.TestCase):
         self.assertEqual(self.data(genomes=["b"])["genomes"], ["b"])
         with self.assertRaisesRegex(ValueError, "unknown genome"):
             self.data(genomes=["c"])
-        # An explicit map wins; one missing a gene is rejected.
-        explicit = self.dir / "map.tsv"
-        write_tsv(explicit, ["gene_id", "genome"], [["a__g1", "x"]])
-        with self.assertRaisesRegex(ValueError, "missing from"):
-            self.data(gene_genome_map=explicit)
-        with self.assertRaisesRegex(FileNotFoundError, "not found"):
-            self.data(gene_genome_map=self.dir / "absent.tsv")
 
     def test_explicit_genome_beats_stale_files_of_an_earlier_run(self):
-        # A reused output directory can hold a module table and recorded map from an earlier run.
+        # A reused output directory can hold a module table from an earlier run.
         self.write_run([["g1", "K00844", "-", "-", "unanimous", "kofam"]],
                        modules=[["old", "M00001", "Glycolysis", "Pathway modules", "False", "True", "1", "1", "1",
                                  "2", "K00844", ""]])
-        stale_map = self.dir / "stale-map.tsv"
-        write_tsv(stale_map, ["gene_id", "genome"], [["other", "x"]])
-        (self.run_dir / RUN_MANIFEST).write_text(json.dumps({"gene_genome_map": {"path": str(stale_map)}}))
         data = self.data(genome_id="solo", specialisation=False)
         self.assertEqual(data["genomes"], ["solo"])
         self.assertEqual((data["module_calls"], data["meta"]["has_modules"]), ({"solo": {}}, False))
-        with self.assertRaisesRegex(ValueError, "missing from"):
-            self.data()
 
-    def test_report_reuses_recorded_mapping_and_never_pools_its_genomes(self):
-        self.write_run([["g1", "K00360", "-", "-", "single_tool", "kofam"],
-                        ["g2", "K00366", "-", "-", "single_tool", "kofam"]])
-        mapping = self.dir / "original-map.tsv"
-        write_tsv(mapping, ["gene_id", "genome"], [["g1", "a"], ["g2", "b"]])
-        manifest = {"inputs": [{"genome": "pooled"}], "settings": {"add_report": True},
-                    "gene_genome_map": file_record(mapping)}
-        (self.run_dir / RUN_MANIFEST).write_text(json.dumps(manifest))
-        write_tsv(output_path(self.run_dir, "kolach_gene_genome_map.tsv"), ["gene_id", "genome"],
-                  [["g1", "old"], ["g2", "old"]])
-        data = self.data()
-        calls = data["pathways"]["calls"]
-        pathway = "nitrogen_redox-assimilatory_nitrate_reduction"
-        self.assertEqual(data["genomes"], ["a", "b"])
-        self.assertFalse(calls["a"][pathway]["c"])
-        self.assertFalse(calls["b"][pathway]["c"])
-        self.assertTrue(self.data(genome_id="pooled")["pathways"]["calls"]["pooled"][pathway]["c"])
-        mapping.unlink()
-        with self.assertRaisesRegex(FileNotFoundError, "original-map.tsv"):
-            self.data()
-        self.assertEqual(self.data(genome_id="override")["genomes"], ["override"])
+    def test_tables_of_other_genome_groupings_are_not_reused(self):
+        # Specialised by the embedded genome column, then viewed as one renamed genome: the
+        # run's tables describe other genomes, so calls are recomputed from accepted KOs.
+        self.write_run([["g1", "K00362", "-", "-", "single_tool", "kofam"],
+                        ["g2", "K01601", "-", "-", "single_tool", "kofam"]], genomes={"g1": "a", "g2": "b"})
+        specialise(output_path(self.run_dir, "kolach_annotations.tsv"), self.run_dir,
+                   genome_column="genome", organized=True)
+        self.assertEqual(self.data()["pathways"]["source"], "run")
+        self.assertEqual(self.data(genome_id="x")["pathways"]["source"], "accepted")
+        # Specialised as one named genome, viewed under another name.
+        self.write_run([["g1", "K00362", "-", "-", "single_tool", "kofam"]])
+        specialise(output_path(self.run_dir, "kolach_annotations.tsv"), self.run_dir,
+                   genome_id="a", organized=True)
+        self.assertEqual(self.data(genome_id="a")["pathways"]["source"], "run")
+        self.assertEqual(self.data(genome_id="b")["pathways"]["source"], "accepted")
+
+    def test_tables_grouped_by_a_recorded_gene_genome_map_are_not_reused(self):
+        # Gene-genome maps are no longer supported: specialisation tables an older
+        # run grouped with one are recomputed from accepted KOs, not shown as is.
+        self.write_run([["g1", "K00360", "-", "-", "single_tool", "kofam"]])
+        annotations = output_path(self.run_dir, "kolach_annotations.tsv")
+        specialise(annotations, self.run_dir, genome_id="a", organized=True)
+        metadata = output_path(self.run_dir, report.SPECIALISATION_METADATA)
+        recorded = json.loads(metadata.read_text())
+        recorded["genome_id"] = None
+        recorded["inputs"]["genome_map"] = {"path": str(self.dir / "old-map.tsv")}
+        metadata.write_text(json.dumps(recorded))
+        data = self.data(genome_id="a")
+        self.assertEqual(data["pathways"]["source"], "accepted")
 
     def test_report_reuses_genome_id_recorded_in_settings(self):
         self.write_run([["g1", "K00844", "-", "-", "single_tool", "kofam"]])
@@ -498,16 +487,15 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
         self.assertEqual(data["calls"]["bin"]["Calvin_Benson-all"]["f"], ["K01601"])
 
     def test_report_rescores_specialisations_after_membership_changes(self):
-        self.write_run([["g1", "K00362", "-", "-", "single_tool", "kofam"],
-                        ["g2", "K01601", "-", "-", "single_tool", "kofam"]])
-        original, override = self.dir / "original.tsv", self.dir / "override.tsv"
-        write_tsv(original, ["gene_id", "genome"], [["g1", "a"], ["g2", "b"]])
+        rows = [["g1", "K00362", "-", "-", "single_tool", "kofam"],
+                ["g2", "K01601", "-", "-", "single_tool", "kofam"]]
+        self.write_run(rows, genomes={"g1": "a", "g2": "b"})
         specialise(output_path(self.run_dir, "kolach_annotations.tsv"), self.run_dir,
-                   gene_genome_map=original, organized=True)
-        override.write_bytes(original.read_bytes())
-        self.assertEqual(self.data(gene_genome_map=override)["pathways"]["source"], "run")
-        write_tsv(override, ["gene_id", "genome"], [["g1", "b"], ["g2", "a"]])
-        data = self.data(gene_genome_map=override)["pathways"]
+                   genome_column="genome", organized=True)
+        self.assertEqual(self.data()["pathways"]["source"], "run")
+        # The genes now belong to the other genomes: the run's tables no longer match.
+        self.write_run(rows, genomes={"g1": "b", "g2": "a"})
+        data = self.data()["pathways"]
         self.assertEqual(data["source"], "accepted")
         self.assertEqual(data["calls"]["a"]["Calvin_Benson-all"]["f"], ["K01601"])
         self.assertEqual(data["calls"]["a"]["nitrogen_redox-nitrate_reduction"]["f"], [])
@@ -723,12 +711,8 @@ class TestReportUpgrades(FixtureMixin, unittest.TestCase):
             report.compare_data(bad_cmp)
 
     def test_diagnostics_yield_pairwise_and_conflicts(self):
-        gene_map = self.dir / "map.tsv"
-        write_tsv(gene_map, ["gene_id", "genome"], [
-            ["g1", "binA"], ["g2", "binA"], ["g3", "binA"],
-            ["g4", "binB"], ["g5", "binB"],
-        ])
         self.write_run(
+            genomes={"g1": "binA", "g2": "binA", "g3": "binA", "g4": "binB", "g5": "binB"},
             annotations=[
                 ["g1", "K00844", "-", "hexokinase", "unanimous", "kofam,eggnog,deepkoala"],
                 ["g2", "-", "K00844,K01623", "-", "conflict", "kofam,eggnog"],
@@ -747,7 +731,7 @@ class TestReportUpgrades(FixtureMixin, unittest.TestCase):
                 evidence_row("g5", "K00036", "kofam", "threshold_passing", bit="180"),
             ],
         )
-        data = report.collect_report_data(self.run_dir, self.db / kegg_maps.MAPS_CACHE, gene_genome_map=gene_map)
+        data = report.collect_report_data(self.run_dir, self.db / kegg_maps.MAPS_CACHE)
         diag = data["diagnostics"]
         # Off-map gene g4 and unannotated g3 are counted in diagnostics.
         self.assertEqual(diag["overall"]["total"], 5)
@@ -782,19 +766,17 @@ class TestReportUpgrades(FixtureMixin, unittest.TestCase):
         self.assertEqual(by_id["g4"]["t"]["deepkoala"][0][0], "K00036")
 
     def test_metadata_join_and_xss_inert_rendering(self):
-        gene_map = self.dir / "map.tsv"
-        write_tsv(gene_map, ["gene_id", "genome"], [["g1", "binA"], ["g2", "binB"]])
         self.write_run([
             ["g1", "K00844", "-", "hexokinase", "unanimous", "kofam"],
             ["g2", "K00036", "-", "G6PD", "unanimous", "kofam"],
-        ])
+        ], genomes={"g1": "binA", "g2": "binB"})
         meta_path = self.dir / "meta.tsv"
         write_tsv(meta_path, ["genome", "completeness", "taxonomy"], [
             ["binA", "98.5", "d__Bacteria;</script><img onerror=alert(1)>"],
         ])
         out = self.dir / "report.html"
         with self.assertWarns(UserWarning):
-            report.build_report(self.run_dir, self.db, out, gene_genome_map=gene_map, metadata=meta_path)
+            report.build_report(self.run_dir, self.db, out, metadata=meta_path)
         html = out.read_text(encoding="utf-8")
         # Inert JSON escaping: raw </script> never appears inside the embedded JSON script block.
         script_body = html.split('<script id="kolach-data" type="application/json">', 1)[1].split("</script>", 1)[0]

@@ -132,43 +132,37 @@ def parse_kos(value: str) -> set[str]:
 
 
 def read_annotations(annotation_table, ko_column="accepted_ko", genome_id=None,
-                     genome_column=None, gene_genome_map=None) -> dict:
+                     genome_column=None) -> dict:
     """Build genome -> gene -> feature sets, retaining unannotated genomes."""
-    return _genome_genes(read_table(annotation_table), ko_column, genome_id, genome_column, gene_genome_map)
+    return _genome_genes(read_table(annotation_table), ko_column, genome_id, genome_column)
 
 
-def _genome_genes(annotations: pl.DataFrame, ko_column, genome_id, genome_column, gene_genome_map) -> dict:
+def _genome_genes(annotations: pl.DataFrame, ko_column, genome_id, genome_column) -> dict:
     """Validate an annotation table and convert it to the evaluator's genome -> gene -> KO sets.
 
-    Genomes appear in the map's order (including mapped genomes without
-    annotation rows), then in annotation-row order. Checks run in the order the
+    Genomes appear in annotation-row order. Checks run in the order the
     original row-by-row reader applied them, so errors are unchanged.
     """
     columns = annotations.columns
     if ko_column not in columns:
         raise ValueError(f"Missing KO column {ko_column!r}")
-    if sum(value is not None for value in (genome_id, genome_column, gene_genome_map)) > 1:
-        raise ValueError("Choose one of genome_id, genome_column or gene_genome_map")
+    if genome_id is not None and genome_column is not None:
+        raise ValueError("Choose one of genome_id or genome_column")
     genes = annotations["gene_id"] if "gene_id" in columns else None
-    if gene_genome_map:
-        mapping = _read_gene_genome_map(gene_genome_map)
-        known_genomes = list(dict.fromkeys(mapping.values()))
-    elif genome_id is not None:
+    if genome_id is not None:
         if not genome_id.strip():
             raise ValueError("Genome ID cannot be empty")
         known_genomes = [genome_id]
     else:
         genome_column = genome_column or "genome"
         if genome_column not in columns:
-            raise ValueError("Supply --genome-id, --genome-column or --gene-genome-map")
+            raise ValueError("Supply --genome-id or --genome-column")
         known_genomes = []
     if genes is None:
         raise ValueError("Annotation table requires gene_id (rename the DRAM index column when importing)")
 
     if genome_id is not None:
         genomes = pl.repeat(genome_id, annotations.height, dtype=pl.String, eager=True)
-    elif gene_genome_map:
-        genomes = lookup(genes, mapping)
     else:
         genomes = annotations[genome_column]
     ko_values = annotations[ko_column]
@@ -192,17 +186,6 @@ def _genome_genes(annotations: pl.DataFrame, ko_column, genome_id, genome_column
     if not result:
         raise ValueError("No genomes to assess")
     return result
-
-
-def _read_gene_genome_map(path) -> dict[str, str]:
-    """gene -> genome, as written; an empty or repeated gene ID is an error."""
-    table = read_table(path)
-    if not {"gene_id", "genome"} <= set(table.columns):
-        raise ValueError("Gene/genome map requires gene_id and genome columns")
-    genes, genomes = table["gene_id"], table["genome"]
-    if ((genes == "") | (genomes == "") | genes.is_duplicated()).any():
-        raise ValueError("Empty or duplicate gene ID in gene/genome map")
-    return dict(zip(genes, genomes))
 
 
 def add_markers(genomes: dict, marker_table) -> None:
@@ -368,7 +351,7 @@ def _module_cache(annotation_table, database_dir) -> Path | None:
 
 
 def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=None,
-               gene_genome_map=None, ko_column="accepted_ko", markers=None,
+               ko_column="accepted_ko", markers=None,
                cazy_from_dbcan=False, product_table=None, cazy_product=None,
                reaction_threshold=0.7, ko_threshold=0.6, reactions_file=None,
                pathways_file=None, graftm_manifest=None, graftm_bundle=None, database_dir=None,
@@ -403,7 +386,7 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     # 1. Aggregate the selected accepted annotations and optional refinements.
     # Each input table is read once; the annotations are reused for CAZy evidence.
     annotations = read_table(annotation_table)
-    genomes = _genome_genes(annotations, ko_column, genome_id, genome_column, gene_genome_map)
+    genomes = _genome_genes(annotations, ko_column, genome_id, genome_column)
     if module_cache is not None:
         # KEGG definitions use the selected KOs before AnnoGuild's marker refinements.
         genome_kos = {genome: set().union(*genes.values()) for genome, genes in genomes.items()}
@@ -536,7 +519,7 @@ def specialise(annotation_table, output_dir, *, genome_id=None, genome_column=No
     else:
         del paths["cazy"]
     provenance = json.loads((DATA_DIR / "manifest.json").read_text(encoding="utf-8"))
-    inputs = {"annotations": annotation_table, "genome_map": gene_genome_map, "markers": markers,
+    inputs = {"annotations": annotation_table, "markers": markers,
               "product": product_table, "cazy_product": cazy_product,
               "genome_metadata": str(genome_metadata.path) if genome_metadata is not None else None,
               **({f"cazy_rules_{name}": path for name, path in cazy_rules.RULE_SHEETS.items()}

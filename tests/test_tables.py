@@ -293,13 +293,6 @@ class ConsumerRegressions(TableTestCase):
                           ("K00002", {"A": 0, "B": 1}, {"A": 2, "B": 1})])
         self.assertEqual(rows[0]["p_A"], 0.5)
 
-    def test_specialise_annotations_keep_map_genome_order(self):
-        annotations = self.write("a.tsv", "gene_id\taccepted_ko\n001\tK00001\n002\t-\n")
-        gene_map = self.write("m.tsv", "gene_id\tgenome\n002\tB\n001\tA\n009\tC\n")
-        genomes = specialise.read_annotations(annotations, gene_genome_map=gene_map)
-        self.assertEqual(genomes, {"B": {"002": set()}, "A": {"001": {"K00001"}}, "C": {}})
-        self.assertEqual(list(genomes), ["B", "A", "C"])
-
     def test_product_with_an_empty_column_name(self):
         product = self.write("p.tsv", "genome\t\tX\nG1\ttrue\t0\nG2\t\tTrue\n")
         names, products = specialise.read_product(product)

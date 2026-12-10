@@ -18,8 +18,12 @@ if "graftm" in SELECTED_DBS:
     include: "rules/download_graftm.smk"
 
 if "eggnog" in SELECTED_DBS:
+    from kolach.methods.eggnog import MMSEQS_COMPLETE
+
     EGGNOG_DIR = str(DB_DIR / "eggnog")
     targets.append(f"{EGGNOG_DIR}/.download_complete")
+    if config.get("eggnog_mmseqs"):
+        targets.append(f"{EGGNOG_DIR}/{MMSEQS_COMPLETE}")
     include: "rules/download_eggnog.smk"
 
 if "kofam" in SELECTED_DBS:

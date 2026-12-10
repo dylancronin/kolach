@@ -295,12 +295,20 @@ class TestMultiGenomeAnnotate(unittest.TestCase):
                 code = exit_.code
         return code, err.getvalue(), run
 
-    def test_genome_id_and_map_are_rejected_with_several_genomes(self):
-        for extra in (["-i", "x"], ["-G", "map.tsv"]):
-            code, err, run = self.run_main("-p", str(self.bins), "-D", "db", "-d", "kofam", "-S", *extra)
-            self.assertEqual(code, 2)
-            self.assertIn("apply to a single input FASTA", err)
-            run.assert_not_called()
+    def test_genome_id_is_rejected_with_several_genomes(self):
+        code, err, run = self.run_main("-p", str(self.bins), "-D", "db", "-d", "kofam", "-S", "-i", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("applies to a single input FASTA", err)
+        run.assert_not_called()
+
+    def test_gene_genome_map_option_is_gone(self):
+        # Each FASTA is one genome: no subcommand accepts a gene-genome map.
+        parser = cli.build_parser()
+        for command in ("annotate", "specialise", "report", "plot-genome", "compare"):
+            subparser = parser._subparsers._group_actions[0].choices[command]
+            options = {flag for action in subparser._actions for flag in action.option_strings}
+            self.assertNotIn("--gene-genome-map", options, command)
+            self.assertNotIn("-G", options, command)
 
     def test_preflight_rejects_unusable_genome_sets(self):
         (self.bins / "mag_a.fna").write_text(">c\nATG\n")
@@ -746,6 +754,18 @@ class TestNewCliFeatures(unittest.TestCase):
             recorded_fallback = json.loads((out / "kolach_run.json").read_text())
             self.assertIsNone(recorded_fallback["qc_summary"])
 
+    def test_gene_prediction_flags_are_rejected_for_protein_inputs(self):
+        for extra, named in ((["-O", "single"], "--prodigal-mode"), (["-J", "11"], "--translation-table"),
+                             (["-w"], "--closed-ends"), (["-J", "26"], "--translation-table"),
+                             (["-O", "single", "-w"], "--prodigal-mode, --closed-ends")):
+            with self.subTest(extra=extra), mock.patch.object(cli, "run_workflow") as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_:
+                cli.main(["annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", *extra])
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn(f"{named} {'apply' if ',' in named else 'applies'} only to gene prediction",
+                          err.getvalue())
+            run.assert_not_called()
+
     def test_add_genome_plot_requires_genome_fasta(self):
         with mock.patch.object(cli, "run_workflow") as run, \
                 contextlib.redirect_stderr(io.StringIO()) as err, \
@@ -753,21 +773,94 @@ class TestNewCliFeatures(unittest.TestCase):
             cli.main(["annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-L"])
         self.assertEqual(exit_.exception.code, 2)
         self.assertIn("--add-genome-plot requires --genome-fasta", err.getvalue())
+        self.assertIn("kolach plot-genome -a kolach_output -F <genes.gff> [-c <contigs.fna>]", err.getvalue())
         run.assert_not_called()
 
-        with mock.patch.object(cli, "run_workflow") as run, \
-                contextlib.redirect_stderr(io.StringIO()) as err, \
-                self.assertRaises(SystemExit) as exit_:
-            cli.main(["annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-z", "meta.tsv"])
-        self.assertEqual(exit_.exception.code, 2)
-        self.assertIn("--metadata requires", err.getvalue())
-        run.assert_not_called()
+        # --metadata is accepted on any annotate run (attaches to kolach_genome_summary.tsv).
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = Path(tmp) / "meta.tsv"
+            meta.write_text("genome\thabitat\np\tsoil\n")
+            with mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-z", str(meta)])
+            self.assertEqual(run.call_args.args[1]["metadata"], str(meta))
 
         args = parse("annotate", "-g", "bin1.fna", "-D", "db", "-d", "kofam", "-L", "-i", "custom_bin", "-z", "meta.tsv")
         config = cli.annotate_config(args)
         self.assertTrue(config["add_genome_plot"])
         self.assertEqual(config["genome_id"], "custom_bin")
         self.assertEqual(config["metadata"], "meta.tsv")
+
+    def test_prodigal_prediction_options_and_help_text(self):
+        # Default annotate config keeps meta mode, closed_ends=False, and omits translation_table.
+        default_cfg = cli.annotate_config(parse("annotate", "-g", "bin1.fna", "-D", "db", "-d", "kofam"))
+        self.assertEqual(default_cfg["prodigal_mode"], "meta")
+        self.assertIs(default_cfg["closed_ends"], False)
+        self.assertNotIn("translation_table", default_cfg)
+
+        # Explicit options via both long and short flags.
+        args = parse("annotate", "-g", "bin1.fna", "-D", "db", "-d", "kofam", "-O", "single", "-J", "25", "-w")
+        cfg = cli.annotate_config(args)
+        self.assertEqual(cfg["prodigal_mode"], "single")
+        self.assertEqual(cfg["translation_table"], 25)
+        self.assertIs(cfg["closed_ends"], True)
+
+        auto_cfg = cli.annotate_config(parse("annotate", "-g", "bin1.fna", "-D", "db", "-d", "kofam", "-J", "auto"))
+        self.assertEqual(auto_cfg["translation_table"], "auto")
+
+        # Invalid translation table values and incompatible mode/table combos are rejected.
+        for bad in (["-J", "999"], ["-J", "invalid"], ["-O", "meta", "-J", "25"], ["-O", "single", "-J", "auto"]):
+            with mock.patch.object(cli, "run_workflow") as run, \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as exit_:
+                cli.main(["annotate", "-g", "bin1.fna", "-D", "db", "-d", "kofam", *bad])
+            self.assertEqual(exit_.exception.code, 2)
+            run.assert_not_called()
+
+        # Help text mentions pyrodigal, not stale pprodigal.
+        help_text = cli.build_parser().format_help()
+        self.assertIn("pyrodigal", help_text)
+        self.assertNotIn("pprodigal", help_text)
+
+    def test_genome_sheet_cli_options_and_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.fna").write_text(">c1\nATG\n")
+            (root / "b.fna").write_text(">c1\nATG\n")
+            (root / "p.faa").write_text(">g1\nMK\n")
+
+            single_sheet = root / "single.tsv"
+            single_sheet.write_text("genome\tgenome_fasta\nmag_custom\ta.fna\n")
+            multi_sheet = root / "multi.tsv"
+            multi_sheet.write_text("genome\tgenome_fasta\nmag_a\ta.fna\nmag_b\tb.fna\n")
+            prot_sheet = root / "prot.tsv"
+            prot_sheet.write_text("genome\tprotein_fasta\nmag_p\tp.faa\n")
+
+            # Mutually exclusive with -p and -g.
+            for extra in (["-p", "p.faa"], ["-g", "a.fna"]):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    parse("annotate", "-Z", str(single_sheet), *extra, "-D", "db")
+
+            single_cfg = cli.annotate_config(parse("annotate", "-Z", str(single_sheet), "-D", "db", "-d", "kofam"))
+            self.assertEqual(single_cfg["genome_fasta"], str((root / "a.fna").resolve()))
+            self.assertEqual(single_cfg["genome_id"], "mag_custom")
+            self.assertNotIn("genomes", single_cfg)
+
+            multi_cfg = cli.annotate_config(parse("annotate", "--genome-sheet", str(multi_sheet), "-D", "db", "-d", "kofam"))
+            self.assertEqual(multi_cfg["input_type"], "genome")
+            self.assertEqual([g["name"] for g in multi_cfg["genomes"]], ["mag_a", "mag_b"])
+
+            # --add-genome-plot is rejected for protein genome sheets.
+            with mock.patch.object(cli, "run_workflow") as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as exit_:
+                cli.main(["annotate", "-Z", str(prot_sheet), "-D", "db", "-d", "kofam", "-L"])
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn("--add-genome-plot requires", err.getvalue())
+            self.assertIn("kolach plot-genome -a", err.getvalue())
+            run.assert_not_called()
 
     def test_manifest_records_pyrodigal_for_genome_runs(self):
         from kolach.run import manifest as manifest_module
@@ -826,6 +919,32 @@ class TestNewCliFeatures(unittest.TestCase):
 
         self.assertEqual(cli.EXPORT_FORMATS, EXPORT_FORMATS)
 
+    def test_download_eggnog_mmseqs_cli_and_slurm_defaults(self):
+        default_cfg = cli.download_config(parse("download", "-D", "db", "-d", "eggnog"))
+        self.assertIs(default_cfg["eggnog_mmseqs"], False)
+
+        mmseqs_cfg = cli.download_config(parse("download", "-D", "db", "-d", "eggnog", "-M"))
+        self.assertIs(mmseqs_cfg["eggnog_mmseqs"], True)
+
+        mmseqs_long = cli.download_config(parse("download", "-D", "db", "-d", "eggnog", "--eggnog-mmseqs"))
+        self.assertIs(mmseqs_long["eggnog_mmseqs"], True)
+
+        # --eggnog-mmseqs without 'eggnog' in --databases is rejected cleanly.
+        for bad in (["download", "-D", "db", "-d", "kofam", "-M"], ["download", "-D", "db", "-K", "-M"]):
+            with mock.patch.object(cli, "run_workflow") as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as exit_:
+                cli.main(bad)
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn("--eggnog-mmseqs requires 'eggnog'", err.getvalue())
+            run.assert_not_called()
+
+        profile = cli.load_profile(cli.SLURM_PROFILE)
+        self.assertEqual(profile["set-threads"]["predict_genes"], 8)
+        self.assertEqual(profile["set-resources"]["predict_genes"], {"mem_mb": 32000, "runtime": 120})
+        self.assertEqual(profile["set-threads"]["download_eggnog_mmseqs"], 1)
+        self.assertIn("download_eggnog_mmseqs", profile["set-resources"])
+
         with mock.patch("kolach.report.viewer.build_report", return_value=Path("r.html")) as build_rep, \
                 contextlib.redirect_stdout(io.StringIO()):
             cli.main(["report", "-a", "run_dir", "-D", "db", "-C", "cmp_dir", "-M", "meta.tsv"])
@@ -852,6 +971,25 @@ class TestNewCliFeatures(unittest.TestCase):
         self.assertTrue(exp.call_args.kwargs["include_alternatives"])
         self.assertEqual(exp.call_args.kwargs["genomes"], ["mag1"])
         self.assertEqual(exp.call_args.kwargs["anvio_gene_map"], "anvio-ids.tsv")
+
+    def test_download_forces_mmseqs_refresh_only_for_an_invalid_completed_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eggnog = Path(tmp) / "eggnog"
+            mmseqs = eggnog / "mmseqs"
+            mmseqs.mkdir(parents=True)
+            marker = eggnog / ".mmseqs_download_complete"
+            marker.touch()
+            args = ["download", "-D", tmp, "-d", "eggnog", "-M", "-n"]
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(args)
+            self.assertEqual(run.call_args.kwargs["extra_args"],
+                             ["--rerun-triggers", "mtime", "--forcerun", "download_eggnog_mmseqs", "-n"])
+            for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
+                (mmseqs / f"mmseqs.db{suffix}").write_bytes(b"db")
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(args)
+            self.assertEqual(run.call_args.kwargs["extra_args"], ["--rerun-triggers", "mtime", "-n"])
+            self.assertTrue(marker.is_file())
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
-from kolach.methods.eggnog import ensure_package_data_dir
+from kolach.methods.eggnog import download_mmseqs_database, ensure_package_data_dir
 
 rule download_eggnog:
     output:
@@ -22,4 +22,16 @@ rule download_eggnog:
             ],
             check=True,
         )
+        Path(output[0]).touch()
+
+
+rule download_eggnog_mmseqs:
+    input:
+        f"{EGGNOG_DIR}/.download_complete"
+    output:
+        f"{EGGNOG_DIR}/{MMSEQS_COMPLETE}"
+    params:
+        data_dir=EGGNOG_DIR
+    run:
+        download_mmseqs_database(Path(params.data_dir))
         Path(output[0]).touch()

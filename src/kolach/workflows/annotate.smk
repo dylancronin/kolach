@@ -1,7 +1,9 @@
 from pathlib import Path
 import re
 
-from kolach.run.layout import output_path
+from kolach.run.genomes import genome_name
+from kolach.run.layout import GENOME_SUMMARY, output_path
+from kolach.run.summary import write_genome_summary
 
 DB_DIR = Path(config["database_dir"]).expanduser().resolve()
 OUTDIR = str(Path(config["output_dir"]).expanduser().resolve())
@@ -144,12 +146,52 @@ if targets:
         if ADD_SPECIALISATIONS:
             all_targets += [run_output("kolach_graftm_markers.tsv"),
                             *(run_output(filename) for filename in SPECIALISATION_FILES)]
+    SUMMARY_INPUTS = [combined_output("kolach_annotations.tsv")]
+    if ADD_SPECIALISATIONS:
+        SUMMARY_INPUTS += [
+            combined_output("kolach_kegg_modules.tsv"),
+            combined_output("kolach_metabolic_pathways.tsv"),
+            combined_output("kolach_cazy_substrates.tsv"),
+        ]
+    SUMMARY_METADATA = config.get("metadata", None)
+    if SUMMARY_METADATA not in (None, "", "None"):
+        SUMMARY_INPUTS.append(str(Path(SUMMARY_METADATA).expanduser().resolve()))
+    all_targets.append(combined_output(GENOME_SUMMARY))
+
+    localrules: summarize_genomes
+
+    rule summarize_genomes:
+        input:
+            SUMMARY_INPUTS
+        output:
+            combined_output(GENOME_SUMMARY)
+        params:
+            include_specialisations=ADD_SPECIALISATIONS,
+            genome_id=config.get("genome_id") or (
+                genome_name(config.get("genome_fasta") or config["protein_fasta"]) if not MULTI_GENOME else None
+            ),
+            genome_order=list(GENOMES) if MULTI_GENOME else None,
+            metadata=SUMMARY_METADATA,
+        run:
+            write_genome_summary(
+                OUTDIR,
+                output[0],
+                include_specialisations=params.include_specialisations,
+                genome_id=params.genome_id,
+                genome_order=params.genome_order,
+                metadata_path=params.metadata,
+            )
+
     if ADD_REPORT:
         include: "rules/build_report.smk"
         all_targets.append(combined_output(REPORT_FILE))
     if ADD_GENOME_PLOT:
         if not PREDICT_GENES:
-            raise ValueError("add_genome_plot requires genome_fasta inputs")
+            raise ValueError(
+                "add_genome_plot requires nucleotide genome inputs (--genome-fasta or a genome_fasta --genome-sheet); "
+                "for protein inputs, run `kolach plot-genome -a <output-dir> -F <genes.gff> [-c <contigs.fna>]` "
+                "after annotate."
+            )
         include: "rules/build_genome_plot.smk"
         all_targets.append(combined_output(GENOME_PLOT_FILE))
 else:

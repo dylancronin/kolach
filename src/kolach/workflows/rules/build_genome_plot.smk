@@ -21,11 +21,8 @@ def _opt_path(value):
     return str(Path(value).expanduser().resolve())
 
 
-PLOT_GENE_GENOME_MAP = None if MULTI_GENOME else _opt_path(config.get("gene_genome_map"))
 PLOT_METADATA = _opt_path(config.get("metadata"))
 
-if PLOT_GENE_GENOME_MAP:
-    PLOT_TABLES.append(PLOT_GENE_GENOME_MAP)
 if PLOT_METADATA:
     PLOT_TABLES.append(PLOT_METADATA)
 
@@ -43,13 +40,11 @@ rule build_genome_plot:
         combined_output(GENOME_PLOT_FILE)
     params:
         database_dir=str(DB_DIR) if (DB_DIR / "ko00001.json").is_file() else None,
-        gene_genome_map=PLOT_GENE_GENOME_MAP,
         genome_id=None if MULTI_GENOME else str(config.get("genome_id") or genome_name(config["genome_fasta"])),
         specialisation=ADD_SPECIALISATIONS,
         metadata=PLOT_METADATA
     run:
         kwargs = dict(
-            gene_genome_map=params.gene_genome_map,
             genome_id=params.genome_id,
             gffs=list(input.gffs),
             contigs=list(input.contigs),

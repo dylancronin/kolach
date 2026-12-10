@@ -1,18 +1,56 @@
 # Changelog
 
-## Unreleased — AnnoGuild specialisation on main
+## Unreleased
 
 ### Added
 
+- `kolach check`: preflight diagnostic command (`-D/--database-dir`,
+  `-y/--slurm-profile`, `-J/--json`) verifying Python/package versions, external
+  executables, GPU/CUDA availability, database completeness, KEGG cache
+  validity, and Slurm profile configuration (exit codes 0=pass, 1=warn, 2=fail).
+- `kolach export`: exports Kolach consensus annotations to `kegg-mapper`,
+  `anvio` (with optional `-I/--anvio-gene-map`), `fasta`, `gff3`, and `genbank`
+  formats (`-a/--annotation-dir`, `-t/--annotation-table`, `-f/--formats`,
+  `-A/--include-alternatives`, `-F/--gff`, `-p/--protein-fasta`, `-c/--contigs`,
+  `-g/--genomes`).
+- Per-genome QC summary table (`annotations/kolach_genome_summary.tsv`) written
+  at the end of every `kolach annotate` run (via `summarize_genomes` localrule),
+  reporting total/annotated genes, consensus-level counts, `dbcan_genes`,
+  called KEGG modules/EMERGE pathways/CAZy substrates, and joined `--metadata`
+  columns, alongside a compact stderr QC summary.
+- Minimal genome-sheet input (`-Z/--genome-sheet` on `kolach annotate`, mutually
+  exclusive with `-p`/`-g`): accepts a TSV with `genome` plus either
+  `genome_fasta` or `protein_fasta` (relative paths resolved against the
+  sheet's directory; works for single-row and multi-row sheets).
+- Gene prediction options for `kolach annotate` (`pyrodigal`):
+  `-O/--prodigal-mode {meta,single}` (default `meta`), `-J/--translation-table`
+  (`auto` or valid Prodigal genetic code integer), and `-w/--closed-ends`.
+- Per-genome metadata attachment (`--metadata`): supported on `annotate` (`-z`),
+  `specialise` (`-m`), `report` (`-M`), and `plot-genome` (`-M`) to join
+  external metadata (e.g. CheckM2, GTDB) into `kolach_genome_summary.tsv`,
+  specialisation tables, and HTML reports.
+- `kolach compare`: added `--features cazy-substrate` (testing called substrates
+  from `metabolism/kolach_cazy_substrates.tsv`, auto-discovered via
+  `-d/--annotation-dir` or explicit `-C/--cazy-substrates-table`),
+  `-d/--annotation-dir` auto-discovery for all tables, and `-z/--metadata` +
+  `-l/--group-column` as an alternative to `-g/--groups`.
+- `kolach download -M/--eggnog-mmseqs` downloads and verifies the eggNOG MMseqs2
+  database alongside DIAMOND (for `annotate --eggnog-mode mmseqs`), plus
+  `-n/--dry-run` on both `download` and `annotate` (`-N`).
+- Supplementary eggNOG annotation columns (`eggnog_pfams`, `eggnog_cog_category`,
+  `eggnog_ec`, `eggnog_preferred_name`) retained in `kolach_annotations.tsv`.
+- Interactive report enhancements: `kolach annotate -L/--add-genome-plot` to
+  build the circular genome plot during annotation, multi-genome comparison and
+  diagnostic views in `kolach_pathways.html`, and `kolach report -C/--compare-dir`
+  to overlay `kolach compare` enrichment results onto KEGG maps.
 - `kolach annotate` runs several genomes at once: `--protein-fasta` and
   `--genome-fasta` take several FASTAs or directories of them. Each FASTA is
-  a genome named after its file and annotated on its own in
-  `genomes/<genome>/`, exactly as a run on that FASTA alone would be, so
-  adding genomes never changes another genome's results. Combined
-  `kolach_annotations.tsv`/`kolach_evidence.tsv` (gene IDs
-  `<genome>__<gene>`), `kolach_gene_genome_map.tsv` for `kolach compare`,
-  and, with `--add-specialisations`, combined specialisation tables are
-  written to `--output-dir`.
+  a genome named after its file and annotated on its own, exactly as a run on
+  that FASTA alone would be, so adding genomes never changes another genome's
+  results. Combined tables (`annotations/kolach_annotations.tsv`,
+  `annotations/kolach_evidence.tsv` with `<genome>__<gene>` IDs and embedded
+  `genome`/`source_gene_id` columns, plus combined `metabolism/` tables with
+  `--add-specialisations`) are written to `--output-dir`.
 - `kolach annotate` writes `kolach_run.json` after a successful run: kolach
   and tool versions, command and settings, input FASTA checksums, database
   releases (download manifests, `ko_list` checksum, eggNOG database version,
@@ -33,6 +71,32 @@
 
 ### Changed
 
+- Removed `-G/--gene-genome-map` from `annotate`, `specialise`, `report`,
+  `plot-genome` and `compare`: each input FASTA is one genome. Annotate several
+  genomes together (one FASTA per genome, or `--genome-sheet`) to get the
+  embedded `genome` column the other commands read.
+- Step-first output layout for `kolach annotate`: final outputs are grouped one
+  level deep under `annotations/`, `metabolism/`, `visualizations/`, `genes/`,
+  and `tools/` (with per-tool intermediates removed by default unless
+  `-K/--keep-tool-outputs` is passed, and multi-genome intermediates staged in
+  temporary `.per_genome/<genome>/` directories).
+- Replaced `pprodigal`/`prodigal` with `pyrodigal` (`pyrodigal>=3.0.0`) for
+  in-process prokaryotic gene prediction (`-C/--prodigal-chunksize` is kept as
+  a deprecated no-op). The bundled Slurm profile keeps `predict_genes` at
+  8 CPUs, 32 GB RAM and 120 min (enough for assemblies up to ~2.7 Gbp) and
+  adds `download_eggnog_mmseqs`.
+- Removed `kolach`'s direct `pandas` dependency (`pyproject.toml`,
+  `environment.yaml`, and `src/kolach/analysis/integrate.py`): tool table
+  parsing, numeric/E-value coercion, pathway annotation, and integration now
+  use Polars and Python stdlib. Outputs match the frozen oracle's fixtures and
+  real-data runs byte for byte. Two edge cases now differ from the pandas
+  reader, both corrections: an eggNOG `##` comment line after a quoted
+  multi-line field no longer drops the next row, and scores written with 16 or
+  more significant digits are rounded correctly instead of to pandas' nearest
+  approximation.
+- Improved `kolach annotate --add-genome-plot` validation error for protein
+  inputs (including `protein_fasta` genome sheets) to direct users to
+  `kolach plot-genome -a <output-dir> -F <genes.gff> [-c <contigs.fna>]`.
 - Source modules are grouped into subpackages: `kolach.analysis`
   (`integrate`, `compare`), `kolach.kegg` (`maps`, formerly `kegg_maps`;
   `pathways`), `kolach.report` (`viewer`, formerly `report`; `genome_layout`,
@@ -77,9 +141,8 @@
 - KO integration now builds its hit, summary and evidence tables in Polars.
   Python callers receive an `Integration` named tuple. Use `result.summary`
   and `result.evidence` for the two Polars DataFrames. Each cell contains
-  its TSV text, including `-` for missing values. The input adapters retain
-  pandas parsing for irregular tool tables and for scores used in cutoff
-  decisions. Integer-only numeric columns can now use float text (`100.0`).
+  its TSV text, including `-` for missing values. Integer-only numeric columns
+  can now use float text (`100.0`).
 - Removed the per-record integration helpers `adjudicate_gene`,
   `annotate_evidence_records`, `build_gene_summary_row`, `disambiguate_eggnog`,
   `export_tables`, `extract_deepkoala_records`, `extract_eggnog_records`,
@@ -117,8 +180,8 @@
 
 ### Added
 
-- `annotate --genome-fasta` predicts genes with pprodigal (`-p meta`) before
-  annotation.
+- `annotate --genome-fasta` predicts genes with `pyrodigal` (originally
+  `pprodigal`, default `-O meta`) before annotation.
 - GraftM marker refinement (`methods/graftm.py`): proteins are placed only
   when the package's KO is their accepted or alternative KO; placements are
   interpreted by an exact lookup of every package clade. `kolach download
