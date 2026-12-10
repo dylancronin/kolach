@@ -3,11 +3,13 @@
 This module provides annotation using eggNOG-mapper (emapper.py), mapping
 proteins to eggNOG orthologous groups and KEGG Orthologies (KOs).
 """
+import fcntl
 import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import sysconfig
 import tempfile
 
@@ -16,6 +18,8 @@ ANNOTATION_DATABASE_FILES = ("eggnog.db", "eggnog.taxa.db")
 DIAMOND_DATABASE = "eggnog_proteins.dmnd"
 MMSEQS_COMPLETE = ".mmseqs_download_complete"
 MMSEQS_DIRECTORY = "mmseqs"
+MMSEQS_STAGE_PREFIX = ".mmseqs-download-"
+MMSEQS_LOCK = ".mmseqs-download.lock"
 
 
 def database_file_present(path: Path) -> bool:
@@ -69,7 +73,36 @@ def download_mmseqs_database(directory: Path) -> None:
         return
 
     ensure_package_data_dir()
-    with tempfile.TemporaryDirectory(prefix=".mmseqs-download-", dir=directory) as tmp:
+    # Downloads into one directory take turns, so any staging directory left when the
+    # lock is acquired belongs to a download that was killed and can be removed.
+    # POSIX (lockf) locks hold across nodes on GPFS; flock locks only hold on one node.
+    fd = os.open(directory / MMSEQS_LOCK, os.O_RDWR | os.O_CREAT, 0o664)
+    try:
+        os.fchmod(fd, 0o664)  # Group-writable despite the umask, for shared database directories.
+    except OSError:
+        pass  # Another user's lock file that is already writable here.
+    with os.fdopen(fd, "r+b") as lock:
+        try:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print(f"Waiting for another eggNOG MMseqs2 download into {directory} to finish...",
+                  file=sys.stderr, flush=True)
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+        if mmseqs_database(directory) is not None:
+            return  # Another download completed while this one waited.
+        for stale in directory.glob(f"{MMSEQS_STAGE_PREFIX}*"):
+            if stale.is_dir() and not stale.is_symlink():
+                try:
+                    shutil.rmtree(stale)
+                except OSError as exc:  # e.g. another user's private staging directory
+                    print(f"Could not remove stale eggNOG MMseqs2 staging directory {stale}: {exc}",
+                          file=sys.stderr, flush=True)
+        _download_mmseqs_staged(directory)
+
+
+def _download_mmseqs_staged(directory: Path) -> None:
+    """Run the upstream MMseqs download in a staging directory, then move it into place."""
+    with tempfile.TemporaryDirectory(prefix=MMSEQS_STAGE_PREFIX, dir=directory) as tmp:
         stage = Path(tmp)
         # The upstream downloader skips these shared assets when they already exist.
         # A fresh MMseqs directory lets it retry an interrupted extraction.
@@ -90,8 +123,6 @@ def download_mmseqs_database(directory: Path) -> None:
                 f"eggNOG MMseqs2 database was not found after running download_eggnog_data.py -M for {directory}; "
                 "upstream may not publish it for this release."
             )
-        if mmseqs_database(directory) is not None:
-            return  # Another download completed while the staging directory was populated.
         target = directory / MMSEQS_DIRECTORY
         if target.is_symlink():
             raise RuntimeError(f"Incomplete eggNOG MMseqs2 directory is a symlink: {target}")

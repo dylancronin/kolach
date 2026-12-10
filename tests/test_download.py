@@ -269,6 +269,10 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
             encoding="utf-8",
         )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        # A download killed mid-transfer leaves its staging directory; the next one removes it.
+        stale = eggnog_dir / ".mmseqs-download-killed"
+        stale.mkdir()
+        (stale / "mmseqs.tar.gz").write_bytes(b"truncated")
         ok = self._run_download_smk(
             {"database_dir": str(db), "databases": ["eggnog"], "eggnog_mmseqs": True},
             dry_run=False, extra_env=env, targets=[marker],
@@ -277,6 +281,38 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
         self.assertTrue((eggnog_dir / ".mmseqs_download_complete").is_file())
         self.assertEqual(partial_db.read_bytes(), b"ok")
         self.assertEqual((eggnog_dir / "eggnog.db").read_bytes(), b"annotation database")
+        self.assertEqual(list(eggnog_dir.glob(".mmseqs-download-*")), [])
+
+    def test_mmseqs_download_skips_a_stale_staging_directory_it_cannot_remove(self):
+        from kolach.methods import eggnog
+
+        eggnog_dir = self.root / "db_stale" / "eggnog"
+        eggnog_dir.mkdir(parents=True)
+        locked = eggnog_dir / ".mmseqs-download-otheruser"
+        (locked / "inner").mkdir(parents=True)
+        removable = eggnog_dir / ".mmseqs-download-killed"
+        removable.mkdir()
+        (removable / "mmseqs.tar.gz").write_bytes(b"truncated")
+        locked.chmod(0o500)  # its contents cannot be deleted, like another user's 0700 directory
+
+        def fake_download(args, env, check):
+            mmseqs_dir = Path(args[args.index("--data_dir") + 1]) / "mmseqs"
+            mmseqs_dir.mkdir()
+            for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
+                (mmseqs_dir / f"mmseqs.db{suffix}").write_bytes(b"ok")
+
+        stderr = io.StringIO()
+        with mock.patch.object(eggnog.subprocess, "run", side_effect=fake_download), \
+                mock.patch.object(eggnog, "ensure_package_data_dir"), mock.patch("sys.stderr", stderr):
+            try:
+                eggnog.download_mmseqs_database(eggnog_dir)
+            finally:
+                locked.chmod(0o700)
+        self.assertIsNotNone(eggnog.mmseqs_database(eggnog_dir))
+        self.assertFalse(removable.exists())
+        self.assertTrue(locked.exists())
+        self.assertIn("Could not remove stale eggNOG MMseqs2 staging directory", stderr.getvalue())
+        self.assertEqual(stat.S_IMODE((eggnog_dir / ".mmseqs-download.lock").stat().st_mode), 0o664)
 
 
 if __name__ == "__main__":
