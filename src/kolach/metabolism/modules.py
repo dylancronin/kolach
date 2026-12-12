@@ -27,6 +27,7 @@ from urllib.request import Request, urlopen
 import warnings
 
 from kolach import package_version
+from kolach.utils.logging import get_logger
 from kolach.utils.download import set_default_permissions
 from kolach.metabolism.evaluate import (
     Expression,
@@ -36,6 +37,8 @@ from kolach.metabolism.evaluate import (
     signature_present,
 )
 from kolach.utils.tables import write_records
+
+logger = get_logger(__name__)
 
 
 MODULES_CACHE = "kegg_modules.json"
@@ -345,7 +348,7 @@ def download_kegg_modules(database_dir, force_download=False, verbose=True) -> P
 
     path.parent.mkdir(parents=True, exist_ok=True)
     if verbose:
-        print(f"[kolach] Downloading KEGG modules to {path}...")
+        logger.info(f"Downloading KEGG modules to {path}...")
 
     identifiers = _parse_module_inventory(_fetch("list/module"))
     records: dict[str, dict[str, str]] = {}
@@ -368,7 +371,7 @@ def download_kegg_modules(database_dir, force_download=False, verbose=True) -> P
         temporary.unlink(missing_ok=True)
 
     if verbose:
-        print(f"[kolach] Downloaded {len(records):,} KEGG modules.")
+        logger.info(f"Downloaded {len(records):,} KEGG modules.")
     return path
 
 

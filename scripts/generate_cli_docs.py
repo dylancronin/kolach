@@ -127,7 +127,8 @@ def _visible_actions(group: argparse._ArgumentGroup) -> list[argparse.Action]:
 
 def _format_usage(parser: argparse.ArgumentParser) -> str:
     old_columns = os.environ.get("COLUMNS")
-    os.environ["COLUMNS"] = "88"
+    # Never wrap: Python 3.11 and 3.13 argparse wrap usage lines differently.
+    os.environ["COLUMNS"] = "100000"
     try:
         usage = parser.format_usage().strip()
     finally:

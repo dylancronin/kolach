@@ -106,7 +106,7 @@ def format_qc_summary(summary: dict) -> str:
     """Format a QC summary dictionary for compact stderr display."""
     genome_suffix = f", {summary['genomes']} genomes" if summary.get("genomes", 0) > 1 else ""
     lines = [
-        f"[kolach] QC summary: {summary['total_genes']} genes, "
+        f"QC summary: {summary['total_genes']} genes, "
         f"{summary['annotated_genes']} annotated ({summary['annotated_pct']:.1f}%){genome_suffix}"
     ]
     levels = summary.get("consensus_levels") or {}

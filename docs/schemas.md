@@ -53,24 +53,36 @@ Written at the end of every `kolach annotate` run with one row per genome:
 
 ## 3. Evidence Table (`annotations/kolach_evidence.tsv`)
 
-Long-form table with one row per gene × KO × method, preserving full provenance:
+Each KO hit has a row for its gene and method. When dbCAN runs, its domain and similarity hits appear in separate rows with `ko = -`.
 
 | Column | Description |
 | :--- | :--- |
 | `gene_id` | Protein identifier. |
 | `ko` | Specific KEGG Orthology identifier. |
-| `method` | Annotation method (`kofam`, `deepkoala`, or `eggnog`). |
+| `method` | Annotation method (`kofam`, `deepkoala`, `eggnog`, or `dbcan`). |
 | `bit_score` | Full-sequence alignment bit score. |
 | `e_value` | Full-sequence alignment E-value. |
 | `domain_bit_score` | Domain bit score for HMM methods. |
 | `domain_e_value` | Domain E-value for HMM methods. |
-| `score_type` | Threshold score type (`full`, `domain`, or `seed_hit`). |
-| `bit_score_threshold` | Bit score cutoff for method (`0.75 * threshold` for rescued KOfam, profile cutoff for primary KOfam, min bitscore for eggNOG, `-` for DeepKOALA). |
-| `e_value_threshold` | E-value cutoff for method (`1e-5` for rescued KOfam and eggNOG, `-` for primary KOfam and DeepKOALA). |
+| `score_type` | Threshold score type (`full` or `domain` for KOfam, `probability` for DeepKOALA, `seed_hit` for eggNOG, `-` for dbCAN). |
+| `bit_score_threshold` | Bit score cutoff for method (`0.75 * threshold` by default for rescued KOfam, profile cutoff for primary KOfam, min bitscore for eggNOG, `-` for DeepKOALA). |
+| `e_value_threshold` | E-value cutoff for method (`1e-5` by default for rescued KOfam and eggNOG, `-` for primary KOfam and DeepKOALA). |
 | `deepkoala_probability` | DeepKOALA prediction probability score. |
 | `deepkoala_threshold` | DeepKOALA confidence threshold. |
-| `eggnog_shared_seed_hit` | Boolean indicating whether eggNOG alignment metrics are shared across multiple candidate KOs (`True` for multi-KO eggNOG rows, `False` otherwise). |
+| `eggnog_shared_seed_hit` | Boolean indicating whether eggNOG alignment metrics are shared across multiple candidate KOs (`True` for multi-KO eggNOG rows, `False` for other KO rows, `-` for dbCAN). |
 | `original_status` | Pre-consensus status (`threshold_passing`, `heuristic_rescued`, `below_threshold`, `unknown`). |
-| `cross_method_status` | Per-hit outcome (`accepted`, `heuristic_rescued`, `rescued`, `disambiguated_retained`, `disambiguated_dropped`, `alternative`, `conflict`, `unresolved_multi_ko`, `below_threshold_unrescued`, `unselected`). `rescued` is a corroborated below-threshold KO retained as accepted or alternative; `heuristic_rescued` also labels KOfam rescues retained as alternatives; `unselected` covers other hits not retained in consensus. |
+| `cross_method_status` | Per-hit outcome (`accepted`, `heuristic_rescued`, `rescued`, `disambiguated_retained`, `disambiguated_dropped`, `alternative`, `conflict`, `unresolved_multi_ko`, `below_threshold_unrescued`, `unselected`, `supplementary`). `supplementary` marks dbCAN hits. `rescued` is a corroborated below-threshold KO retained as accepted or alternative; `heuristic_rescued` also labels KOfam rescues retained as alternatives; `unselected` covers other hits not retained in consensus. |
 | `consensus_level` | Gene-level support pattern (`unanimous`, `majority`, `single_tool`, etc.); it does not by itself guarantee a unique `accepted_ko`. |
 | `supporting_methods` | Other methods corroborating this specific KO. |
+
+When dbCAN runs, the evidence table also includes these columns.
+
+| Column | Description |
+| :--- | :--- |
+| `dbcan_method` | Source search (`hmm`, `dbCANsub`, or `diamond`). |
+| `dbcan_feature_type` | `cazy_family`, `cazy_subfamily`, or `cazy_alignment`, respectively. |
+| `dbcan_feature_id` | Identifier of the matching model or reference sequence. |
+| `dbcan_query_start`, `dbcan_query_end` | Start and end of the match on the query protein. |
+| `dbcan_coverage` | Model coverage when reported. |
+| `dbcan_ec`, `dbcan_substrate` | EC and substrate annotations when available. |
+| `dbcan_source_row` | Complete native result row encoded as JSON. |

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "setuptools-scm>=8"]
+requires = ["setuptools>=68", "setuptools-scm>=9.2"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -40,7 +40,12 @@ where = ["src"]
 "kolach.metabolism" = ["data/*.tsv", "data/*.json", "data/LICENSE.GPL-3.0", "data/dram_rules/*"]
 
 [tool.setuptools_scm]
-fallback_version = "0.2.1"
+# Source snapshots without Git or distribution metadata have no known release.
+fallback_version = "0+unknown"
+
+[tool.setuptools_scm.scm.git]
+# GraftM bundle tags share this repository with the Kolach release tags.
+describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--abbrev=40", "--match", "v[0-9]*"]
 
 [tool.ruff]
 # Frozen copy of the previous integrate module used as a parity oracle.

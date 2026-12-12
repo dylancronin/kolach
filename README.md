@@ -31,7 +31,7 @@ conda activate kolach
 ### Pixi
 
 ```bash
-pixi install
+pixi install --locked
 pixi run kolach --help
 ```
 
@@ -52,21 +52,21 @@ For updating an existing environment, `pip` installation and optional extras (`k
 # Optional: set KOLACH_DB to omit --database-dir on subsequent commands
 export KOLACH_DB=/path/to/databases
 
-# 1. Download databases (add dbcan graftm for --add-specialisations)
-kolach download --database-dir "$KOLACH_DB" --databases kofam deepkoala eggnog
+# 1. Download databases for both examples
+kolach download --database-dir "$KOLACH_DB" --databases kofam deepkoala eggnog dbcan graftm
 
 # 2. Annotate proteins (or pass --genome-fasta for nucleotide genomes)
 kolach annotate \
     --protein-fasta proteins.faa \
     --database-dir "$KOLACH_DB" \
-    --output-dir kolach_output \
+    --output-dir protein_results \
     --threads 8
 
 # 3. Annotate a directory of genomes with specialisations and interactive reports
 kolach annotate \
     --genome-fasta bins/ \
     --database-dir "$KOLACH_DB" \
-    --output-dir kolach_output \
+    --output-dir genome_results \
     --add-specialisations --add-report --add-genome-plot \
     --threads 8
 ```

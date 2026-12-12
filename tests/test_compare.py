@@ -324,6 +324,14 @@ class TestCompareCommand(unittest.TestCase):
                 return exit_.code, err.getvalue()
         return 0, err.getvalue()
 
+    def test_quiet_compare_suppresses_progress(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            cli.main(["--quiet", "compare", "-a", str(self.table), "-g", str(self.groups),
+                      "-o", str(self.tmp / "quiet")])
+        self.assertEqual(out.getvalue(), "")
+        self.assertNotIn("features tested", err.getvalue())
+        self.assertNotIn("Please cite", err.getvalue())
+
     def test_end_to_end(self):
         code, _ = self.run_cli("compare", "--annotation-table", str(self.table), "--groups", str(self.groups),
                                "--output-dir", str(self.tmp / "out"))

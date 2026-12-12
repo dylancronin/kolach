@@ -141,7 +141,7 @@ def check_annotation_dependencies(databases, specialisations=False, genome=False
 
 
 def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, config_dir=None,
-                 extra_args=()) -> int:
+                 extra_args=(), *, quiet: bool = False, debug: bool = False) -> int:
     """Run a bundled Snakefile with `config` passed as a JSON config file.
 
     A config file (rather than `--config key=value`) keeps values typed and stops
@@ -151,7 +151,8 @@ def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, conf
     covers the local rules. Those jobs re-read the config file on other nodes, so
     it is written to `config_dir` (a shared directory) rather than /tmp, under a
     per-run name so another invocation cannot overwrite it mid-run. `extra_args`
-    are passed to Snakemake unchanged (e.g. `--forcerun`).
+    are passed to Snakemake unchanged (e.g. `--forcerun`). The config also passes
+    the Kolach log settings to each process that runs the Snakefile.
     """
     if not shutil.which("snakemake"):
         raise FileNotFoundError(
@@ -169,7 +170,7 @@ def run_workflow(snakefile: str, config: dict, cores: int, slurm_args=None, conf
         fd, config_path = tempfile.mkstemp(prefix="kolach_config_", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, indent=2)
+            json.dump({**config, "kolach_quiet": quiet, "kolach_debug": debug}, handle, indent=2)
         cmd = ["snakemake", "-s", str(snakefile_path), *extra_args]
         if not slurm_args:
             cmd += ["--cores", str(cores), "--configfile", config_path]

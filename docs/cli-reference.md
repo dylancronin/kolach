@@ -8,9 +8,7 @@ Assign KEGG Orthology identifiers to proteins.
 ## `kolach`
 
 ```text
-kolach [-h] [-V] [-q | -d]
-              {download,annotate,integrate,pathway,specialise,report,plot-genome,compare,export,check}
-              ...
+kolach [-h] [-V] [-q | -d] {download,annotate,integrate,pathway,specialise,report,plot-genome,compare,export,check} ...
 ```
 
 ### Options
@@ -18,7 +16,7 @@ kolach [-h] [-V] [-q | -d]
 | Flag | Type / Choices | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `-V`, `--version` | flag | — | show program's version number and exit |
-| `-q`, `--quiet` | flag | `False` | Suppress informational log messages (show warnings and errors only). |
+| `-q`, `--quiet` | flag | `False` | Suppress Kolach progress messages and keep warnings and errors. |
 | `-d`, `--debug` | flag | `False` | Enable verbose debug logging on stderr. |
 
 ### Subcommands
@@ -60,11 +58,7 @@ kolach compare -d results -z metadata.tsv -l habitat -o compare_out -f ko module
 Download databases.
 
 ```text
-kolach download [-h] [-D DATABASE_DIR]
-                       [-d {eggnog,kofam,deepkoala,dbcan,graftm} [{eggnog,kofam,deepkoala,dbcan,graftm} ...]]
-                       [-K] [-r DEEPKOALA_RELEASE] [-M] [-n] [-x {local,slurm}]
-                       [-A SLURM_ACCOUNT] [-q SLURM_PARTITION] [-j JOBS]
-                       [-y SLURM_PROFILE]
+kolach download [-h] [-D DATABASE_DIR] [-d {eggnog,kofam,deepkoala,dbcan,graftm} [{eggnog,kofam,deepkoala,dbcan,graftm} ...]] [-K] [-r DEEPKOALA_RELEASE] [-M] [-n] [-x {local,slurm}] [-A SLURM_ACCOUNT] [-q SLURM_PARTITION] [-j JOBS] [-y SLURM_PROFILE]
 ```
 
 ### Databases
@@ -118,24 +112,7 @@ kolach download -D /path/to/kolach-db -d kofam eggnog --executor slurm -A MY_ACC
 Annotate input proteins (or a nucleotide genome via pyrodigal) with KEGG Orthology identifiers.
 
 ```text
-kolach annotate [-h]
-                       (-p PROTEIN_FASTA [PROTEIN_FASTA ...] | -g GENOME_FASTA [GENOME_FASTA ...] | -Z GENOME_SHEET)
-                       [-i GENOME_ID] [-z METADATA] [-O {meta,single}]
-                       [-J TRANSLATION_TABLE] [-w] [-C PRODIGAL_CHUNKSIZE]
-                       [-D DATABASE_DIR]
-                       [-d {kofam,eggnog,deepkoala,dbcan} [{kofam,eggnog,deepkoala,dbcan} ...]]
-                       [-H] [-F] [-m {full,frag}] [-r DEEPKOALA_RELEASE]
-                       [-v {auto,cpu,cuda}] [-b BATCH_SIZE]
-                       [-l | --detail | --no-detail] [-M {diamond,mmseqs}]
-                       [-s {default,fast,mid-sensitive,sensitive,more-sensitive,very-sensitive,ultra-sensitive}]
-                       [-T EGGNOG_TEMP_DIR] [-B EGGNOG_DMND_BLOCK_SIZE]
-                       [-I EGGNOG_DMND_INDEX_CHUNKS] [-k]
-                       [-f HEURISTIC_BITSCORE_FRACTION] [-e HEURISTIC_E_VALUE]
-                       [-n EGGNOG_MIN_BITSCORE] [-E EGGNOG_MAX_EVALUE]
-                       [-u {disambiguate,none}] [-c {multiple,priority}] [-P]
-                       [-o OUTPUT_DIR] [-S] [-U] [-W] [-R] [-L] [-K] [-t THREADS] [-N]
-                       [-x {local,slurm}] [-A SLURM_ACCOUNT] [-q SLURM_PARTITION]
-                       [-j JOBS] [-y SLURM_PROFILE] [-Q SLURM_GPU_PARTITION]
+kolach annotate [-h] (-p PROTEIN_FASTA [PROTEIN_FASTA ...] | -g GENOME_FASTA [GENOME_FASTA ...] | -Z GENOME_SHEET) [-i GENOME_ID] [-z METADATA] [-O {meta,single}] [-J TRANSLATION_TABLE] [-w] [-C PRODIGAL_CHUNKSIZE] [-D DATABASE_DIR] [-d {kofam,eggnog,deepkoala,dbcan} [{kofam,eggnog,deepkoala,dbcan} ...]] [-H] [-F] [-m {full,frag}] [-r DEEPKOALA_RELEASE] [-v {auto,cpu,cuda}] [-b BATCH_SIZE] [-l | --detail | --no-detail] [-M {diamond,mmseqs}] [-s {default,fast,mid-sensitive,sensitive,more-sensitive,very-sensitive,ultra-sensitive}] [-T EGGNOG_TEMP_DIR] [-B EGGNOG_DMND_BLOCK_SIZE] [-I EGGNOG_DMND_INDEX_CHUNKS] [-k] [-f HEURISTIC_BITSCORE_FRACTION] [-e HEURISTIC_E_VALUE] [-n EGGNOG_MIN_BITSCORE] [-E EGGNOG_MAX_EVALUE] [-u {disambiguate,none}] [-c {multiple,priority}] [-P] [-o OUTPUT_DIR] [-S] [-U] [-W] [-R] [-L] [-K] [-t THREADS] [-N] [-x {local,slurm}] [-A SLURM_ACCOUNT] [-q SLURM_PARTITION] [-j JOBS] [-y SLURM_PROFILE] [-Q SLURM_GPU_PARTITION]
 ```
 
 ### Inputs
@@ -247,12 +224,7 @@ kolach annotate -g genomes/ -D /path/to/kolach-db -o kolach_out \
 Integrate annotation tables into a unified consensus table.
 
 ```text
-kolach integrate [-h] [-p PROTEIN_FASTA] [-k KOFAM_TABLE] [-K DEEPKOALA_TABLE]
-                        [-g EGGNOG_TABLE] [-d DBCAN_TABLE] [-D DATABASE_DIR] -o
-                        OUTPUT_FILE [-v EVIDENCE_FILE]
-                        [-f HEURISTIC_BITSCORE_FRACTION] [-e HEURISTIC_E_VALUE]
-                        [-n EGGNOG_MIN_BITSCORE] [-E EGGNOG_MAX_EVALUE]
-                        [-u {disambiguate,none}] [-c {multiple,priority}] [-P]
+kolach integrate [-h] [-p PROTEIN_FASTA] [-k KOFAM_TABLE] [-K DEEPKOALA_TABLE] [-g EGGNOG_TABLE] [-d DBCAN_TABLE] [-D DATABASE_DIR] -o OUTPUT_FILE [-v EVIDENCE_FILE] [-f HEURISTIC_BITSCORE_FRACTION] [-e HEURISTIC_E_VALUE] [-n EGGNOG_MIN_BITSCORE] [-E EGGNOG_MAX_EVALUE] [-u {disambiguate,none}] [-c {multiple,priority}] [-P]
 ```
 
 ### Inputs
@@ -300,8 +272,7 @@ kolach integrate -p proteins.faa -k kofam.tsv -g eggnog.tsv -K deepkoala.tsv \
 Annotate KO identifiers in an annotation table with KEGG categories, subcategories, and pathways.
 
 ```text
-kolach pathway [-h] -a ANNOTATION_TABLE [-D DATABASE_DIR] [-k KO_COLUMN] -o
-                      OUTPUT_FILE
+kolach pathway [-h] -a ANNOTATION_TABLE [-D DATABASE_DIR] [-k KO_COLUMN] -o OUTPUT_FILE
 ```
 
 ### Inputs & databases
@@ -325,10 +296,7 @@ kolach pathway [-h] -a ANNOTATION_TABLE [-D DATABASE_DIR] [-k KO_COLUMN] -o
 Re-evaluate pathways, KEGG modules, and AnnoGuild specialisations from a completed annotation run.
 
 ```text
-kolach specialise [-h] -a ANNOTATION_DIR -o OUTPUT_DIR [-i GENOME_ID]
-                         [-m METADATA] [-D DATABASE_DIR] [-r REACTION_THRESHOLD]
-                         [-k KO_THRESHOLD] [-R REACTIONS_FILE] [-P PATHWAYS_FILE] [-U]
-                         [-W]
+kolach specialise [-h] -a ANNOTATION_DIR -o OUTPUT_DIR [-i GENOME_ID] [-m METADATA] [-D DATABASE_DIR] [-r REACTION_THRESHOLD] [-k KO_THRESHOLD] [-R REACTIONS_FILE] [-P PATHWAYS_FILE] [-U] [-W]
 ```
 
 ### Inputs & outputs
@@ -339,7 +307,7 @@ kolach specialise [-h] -a ANNOTATION_DIR -o OUTPUT_DIR [-i GENOME_ID]
 | `-o`, `--output-dir` | `OUTPUT_DIR` | *required* | Where to write results; must differ from --annotation-dir so the workflow's own reports stay intact. |
 | `-i`, `--genome-id` | `GENOME_ID` | — | All annotation rows belong to this genome (default: the genome recorded by the annotate run). |
 | `-m`, `--metadata` | `METADATA` | — | Optional TSV of per-genome metadata columns to join into specialisation tables. |
-| `-D`, `--database-dir` | `DATABASE_DIR` | — | Directory containing kegg_modules.json (defaults to $KOLACH_DB if set, else the recorded cache). |
+| `-D`, `--database-dir` | `DATABASE_DIR` | — | Directory containing kegg_modules.json (defaults to the recorded cache if it still exists, else $KOLACH_DB). |
 
 ### Thresholds & rules
 
@@ -364,9 +332,7 @@ kolach specialise [-h] -a ANNOTATION_DIR -o OUTPUT_DIR [-i GENOME_ID]
 Write an interactive HTML viewer of KEGG pathway maps coloured by a run's accepted and alternative KOs.
 
 ```text
-kolach report [-h] -a ANNOTATION_DIR [-D DATABASE_DIR] [-C COMPARE_DIR]
-                     [-M METADATA] [-g GENOMES [GENOMES ...]] [-i GENOME_ID]
-                     [-o OUTPUT_FILE]
+kolach report [-h] -a ANNOTATION_DIR [-D DATABASE_DIR] [-C COMPARE_DIR] [-M METADATA] [-g GENOMES [GENOMES ...]] [-i GENOME_ID] [-o OUTPUT_FILE]
 ```
 
 ### Inputs & databases
@@ -403,9 +369,7 @@ kolach report -a kolach_out -C compare_out -M metadata.tsv -o pathways.html
 Write a circular genome plot (HTML, with SVG/PNG download) labelling the EMERGE pathway functions and CAZy substrates encoded on each contig.
 
 ```text
-kolach plot-genome [-h] -a ANNOTATION_DIR [-F GFF [GFF ...]]
-                          [-c CONTIGS [CONTIGS ...]] [-D DATABASE_DIR] [-M METADATA]
-                          [-g GENOMES [GENOMES ...]] [-i GENOME_ID] [-o OUTPUT_FILE]
+kolach plot-genome [-h] -a ANNOTATION_DIR [-F GFF [GFF ...]] [-c CONTIGS [CONTIGS ...]] [-D DATABASE_DIR] [-M METADATA] [-g GENOMES [GENOMES ...]] [-i GENOME_ID] [-o OUTPUT_FILE]
 ```
 
 ### Inputs & databases
@@ -433,13 +397,7 @@ kolach plot-genome [-h] -a ANNOTATION_DIR [-F GFF [GFF ...]]
 Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation pathways are enriched in groups of genomes (anvi'o functional enrichment).
 
 ```text
-kolach compare [-h] [-d ANNOTATION_DIR] [-a ANNOTATION_TABLE]
-                      [-c GENOME_COLUMN] [-k KO_COLUMN] [-g GROUPS] [-z METADATA]
-                      [-l GROUP_COLUMN] [-u]
-                      [-f {ko,pathway,cazy,specialisation,module,cazy-substrate} [{ko,pathway,cazy,specialisation,module,cazy-substrate} ...]]
-                      [-D DATABASE_DIR] [-m METABOLIC_PATHWAYS_TABLE]
-                      [-M MODULES_TABLE] [-C CAZY_SUBSTRATES_TABLE] [-q QLAMBDA] -o
-                      OUTPUT_DIR
+kolach compare [-h] [-d ANNOTATION_DIR] [-a ANNOTATION_TABLE] [-c GENOME_COLUMN] [-k KO_COLUMN] [-g GROUPS] [-z METADATA] [-l GROUP_COLUMN] [-u] [-f {ko,pathway,cazy,specialisation,module,cazy-substrate} [{ko,pathway,cazy,specialisation,module,cazy-substrate} ...]] [-D DATABASE_DIR] [-m METABOLIC_PATHWAYS_TABLE] [-M MODULES_TABLE] [-C CAZY_SUBSTRATES_TABLE] [-q QLAMBDA] -o OUTPUT_DIR
 ```
 
 ### Inputs
@@ -494,11 +452,7 @@ kolach compare -d kolach_out -g groups.tsv -f pathway -D /path/to/kolach-db -o c
 Export Kolach consensus annotations to GFF3, GenBank, anvi'o, KEGG Mapper, or FASTA formats.
 
 ```text
-kolach export [-h] [-a ANNOTATION_DIR] [-t ANNOTATION_TABLE] [-F GFF [GFF ...]]
-                     [-p PROTEIN_FASTA [PROTEIN_FASTA ...]] [-c CONTIGS [CONTIGS ...]]
-                     [-I ANVIO_GENE_MAP] -o OUTPUT_DIR
-                     [-f {gff3,genbank,anvio,kegg-mapper,fasta} [{gff3,genbank,anvio,kegg-mapper,fasta} ...]]
-                     [-A] [-g GENOMES [GENOMES ...]]
+kolach export [-h] [-a ANNOTATION_DIR] [-t ANNOTATION_TABLE] [-F GFF [GFF ...]] [-p PROTEIN_FASTA [PROTEIN_FASTA ...]] [-c CONTIGS [CONTIGS ...]] [-I ANVIO_GENE_MAP] -o OUTPUT_DIR [-f {gff3,genbank,anvio,kegg-mapper,fasta} [{gff3,genbank,anvio,kegg-mapper,fasta} ...]] [-A] [-g GENOMES [GENOMES ...]]
 ```
 
 ### Inputs

@@ -21,10 +21,11 @@ python -m pip install -e .
 
 ## Pixi
 
-A reproducible `pixi.toml` mirroring `environment.yaml` is provided at the repository root:
+The Linux x86-64 environment in `pixi.lock` includes the same tools as `environment.yaml`. Run these commands from the repository root.
 
 ```bash
-pixi install
+pixi install --locked
+pixi run check
 pixi run kolach --help
 ```
 
@@ -43,6 +44,8 @@ python -m pip install -e .
 ```
 
 Installing with `pip` also installs `dbcan==5.2.9` and its Python dependencies (`polars`, `pyhmmer`, `pyrodigal`, `scipy`, `numpy`, `tqdm`). Pip does **not** install Snakemake, HMMER, DIAMOND, MMseqs2, eggNOG-mapper, DeepKOALA, `pplacer`, `guppy`, `mafft`, or `FastTree`; use `environment.yaml` or `pixi.toml` for the complete tool environment.
+
+Git checkouts derive the package version from Kolach release tags. Source snapshots without Git history or distribution metadata use `0+unknown`.
 
 Optional Python extras:
 

@@ -42,6 +42,8 @@ def resolve_database_dir(database_dir: str | None) -> str | None:
     if database_dir:
         return database_dir
     env_value = os.environ.get(KOLACH_DB_ENV, "").strip()
+    if env_value:
+        logger.debug("Using database directory from %s: %s", KOLACH_DB_ENV, env_value)
     return env_value or None
 
 
@@ -297,7 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-q", "--quiet",
         action="store_true",
         default=False,
-        help="Suppress informational log messages (show warnings and errors only).",
+        help="Suppress Kolach progress messages and keep warnings and errors.",
     )
     verbosity.add_argument(
         "-d", "--debug",
@@ -708,7 +710,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional TSV of per-genome metadata columns to join into specialisation tables.")
     spec_io.add_argument(
         "-D", "--database-dir", default=None,
-        help=f"Directory containing kegg_modules.json (defaults to ${KOLACH_DB_ENV} if set, else the recorded cache).")
+        help=f"Directory containing kegg_modules.json (defaults to the recorded cache if it still exists, else ${KOLACH_DB_ENV}).")
 
     spec_rules = specialise_parser.add_argument_group("Thresholds & rules")
     spec_rules.add_argument(
@@ -1097,11 +1099,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     configure_logging(quiet=args.quiet, debug=args.debug)
 
-    if hasattr(args, "database_dir"):
-        explicit_db = args.database_dir
+    if args.command != "specialise" and hasattr(args, "database_dir"):
         args.database_dir = resolve_database_dir(args.database_dir)
-        if explicit_db is None and args.database_dir is not None:
-            logger.debug("Using database directory from %s: %s", KOLACH_DB_ENV, args.database_dir)
 
     if args.command in ("download", "annotate", "pathway", "report") and not args.database_dir:
         parser.error(f"--database-dir is required (or set the {KOLACH_DB_ENV} environment variable)")
@@ -1218,7 +1217,8 @@ def main(argv=None):
         if args.dry_run:
             extra.append("-n")
         returncode = run_workflow("download.smk", config, cores=1, slurm_args=slurm_args,
-                                  config_dir=Path(args.database_dir) / ".kolach", extra_args=extra)
+                                  config_dir=Path(args.database_dir) / ".kolach", extra_args=extra,
+                                  quiet=args.quiet, debug=args.debug)
         if returncode != 0:
             sys.exit(returncode)
 
@@ -1272,7 +1272,8 @@ def main(argv=None):
                 parser.exit(1, f"kolach annotate: error: cannot remove {manifest}: {exc}\n")
         extra = ["-n"] if args.dry_run else ()
         returncode = run_workflow("annotate.smk", config, cores=args.threads, slurm_args=slurm_args,
-                                  config_dir=Path(args.output_dir) / ".kolach", extra_args=extra)
+                                  config_dir=Path(args.output_dir) / ".kolach", extra_args=extra,
+                                  quiet=args.quiet, debug=args.debug)
         if returncode != 0:
             sys.exit(returncode)
         if not args.dry_run:
@@ -1293,7 +1294,9 @@ def main(argv=None):
             else:
                 logger.info("Wrote run manifest to %s", manifest)
             if qc_summary is not None:
-                logger.info("%s", format_qc_summary(qc_summary))
+                # One record per line, so every line carries the log prefix.
+                for line in format_qc_summary(qc_summary).splitlines():
+                    logger.info("%s", line)
 
     elif args.command == "integrate":
         from kolach.analysis.integrate import integrate_annotations
@@ -1342,6 +1345,13 @@ def main(argv=None):
             genome_id, genome_column = args.genome_id, None
             metadata = read_path(directory, "kolach_specialisation_metadata.json")
             recorded = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
+            recorded_modules = recorded.get("kegg_modules") or {}
+            database_dir = args.database_dir or None
+            recorded_cache = recorded_modules.get("path")
+            if database_dir is None and not (recorded_cache and Path(recorded_cache).is_file()):
+                # No usable recorded cache: fall back to $KOLACH_DB (if unset, a
+                # missing recorded cache still fails with its own message).
+                database_dir = resolve_database_dir(None)
             if genome_id is None:
                 # Reuse the grouping the annotate run recorded.
                 genome_id = recorded.get("genome_id")
@@ -1360,17 +1370,15 @@ def main(argv=None):
                 reaction_threshold=args.reaction_threshold, ko_threshold=args.ko_threshold,
                 reactions_file=args.reactions_file, pathways_file=args.pathways_file,
                 graftm_bundle=recorded.get("graftm_bundle"),
-                database_dir=args.database_dir,
+                database_dir=database_dir,
                 # Keep the annotate run's module options unless asked for more.
-                include_signature=args.include_signature
-                or bool((recorded.get("kegg_modules") or {}).get("include_signature")),
-                write_matrices=args.write_matrices
-                or bool((recorded.get("kegg_modules") or {}).get("write_matrices")),
+                include_signature=args.include_signature or bool(recorded_modules.get("include_signature")),
+                write_matrices=args.write_matrices or bool(recorded_modules.get("write_matrices")),
                 metadata_path=args.metadata,
             )
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach specialise: error: {error}\n")
-        print(f"[kolach] Wrote specialisations to {paths['specialisations']}")
+        logger.info("Wrote specialisations to %s", paths["specialisations"])
 
     elif args.command == "compare":
         from kolach.analysis.compare import compare_groups, resolve_compare_inputs
@@ -1432,7 +1440,7 @@ def main(argv=None):
                                 genome_id=args.genome_id, **kwargs)
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach report: error: {error}\n")
-        print(f"[kolach] Wrote pathway viewer to {path}")
+        logger.info("Wrote pathway viewer to %s", path)
 
     elif args.command == "plot-genome":
         from kolach.report.viewer import build_genome_plot
@@ -1446,7 +1454,7 @@ def main(argv=None):
                                      genome_id=args.genome_id, gffs=args.gff, contigs=args.contigs, **kwargs)
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach plot-genome: error: {error}\n")
-        print(f"[kolach] Wrote genome plot to {path}")
+        logger.info("Wrote genome plot to %s", path)
 
     elif args.command == "export":
         from kolach.analysis.export import export_annotations
@@ -1469,7 +1477,7 @@ def main(argv=None):
         except (ValueError, OSError, KeyError) as error:
             parser.exit(1, f"kolach export: error: {error}\n")
         count = sum(len(paths) for paths in written.values())
-        print(f"[kolach] Exported {count} file(s) to {args.output_dir}")
+        logger.info("Exported %d file(s) to %s", count, args.output_dir)
 
     elif args.command == "check":
         from kolach.run.check import format_check_report, run_checks

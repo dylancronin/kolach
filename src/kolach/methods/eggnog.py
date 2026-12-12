@@ -8,11 +8,13 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
-import sys
 import sysconfig
 import tempfile
 
+from kolach.utils.logging import get_logger
 from kolach.utils.exec import run_command
+
+logger = get_logger(__name__)
 
 REFERENCE = "https://github.com/eggnogdb/eggnog-mapper"
 ANNOTATION_DATABASE_FILES = ("eggnog.db", "eggnog.taxa.db")
@@ -86,8 +88,7 @@ def download_mmseqs_database(directory: Path) -> None:
         try:
             fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            print(f"Waiting for another eggNOG MMseqs2 download into {directory} to finish...",
-                  file=sys.stderr, flush=True)
+            logger.info(f"Waiting for another eggNOG MMseqs2 download into {directory} to finish...")
             fcntl.lockf(lock, fcntl.LOCK_EX)
         if mmseqs_database(directory) is not None:
             return  # Another download completed while this one waited.
@@ -96,8 +97,7 @@ def download_mmseqs_database(directory: Path) -> None:
                 try:
                     shutil.rmtree(stale)
                 except OSError as exc:  # e.g. another user's private staging directory
-                    print(f"Could not remove stale eggNOG MMseqs2 staging directory {stale}: {exc}",
-                          file=sys.stderr, flush=True)
+                    logger.warning(f"Could not remove stale eggNOG MMseqs2 staging directory {stale}: {exc}")
         _download_mmseqs_staged(directory)
 
 

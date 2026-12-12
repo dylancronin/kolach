@@ -138,9 +138,10 @@ class TestWorkflowConfig(unittest.TestCase):
 
         with mock.patch("shutil.which", return_value="/bin/snakemake"), \
                 mock.patch("subprocess.run", fake_run):
-            code = cli.run_workflow("annotate.smk", {"protein_fasta": "a: b", "threads": 2}, cores=2)
+            code = cli.run_workflow("annotate.smk", {"protein_fasta": "a: b", "threads": 2}, cores=2, debug=True)
         self.assertEqual(code, 3)
-        self.assertEqual(seen["config"], {"protein_fasta": "a: b", "threads": 2})
+        self.assertEqual(seen["config"], {"protein_fasta": "a: b", "threads": 2,
+                                          "kolach_quiet": False, "kolach_debug": True})
         self.assertNotIn("--config", seen["cmd"])
         self.assertEqual(seen["cmd"][seen["cmd"].index("--cores") + 1], "2")
         self.assertTrue(seen["cmd"][2].endswith("annotate.smk"))
@@ -631,12 +632,13 @@ class TestSlurmExecutor(unittest.TestCase):
             code = cli.run_workflow("annotate.smk", {"threads": 2}, cores=3, slurm_args=slurm_args,
                                     config_dir=config_dir)
             first = seen["path"]
-            cli.run_workflow("annotate.smk", {"threads": 2}, cores=3, slurm_args=slurm_args, config_dir=config_dir)
+            cli.run_workflow("annotate.smk", {"threads": 2}, cores=3, slurm_args=slurm_args,
+                             config_dir=config_dir, quiet=True)
             self.assertEqual(code, 0)
             self.assertEqual(first.parent, config_dir.resolve())
             self.assertTrue(first.name.startswith("annotate_config_"))
             self.assertNotEqual(first, seen["path"])  # per-run name: a second run cannot overwrite it
-            self.assertEqual(seen["config"], {"threads": 2})
+            self.assertEqual(seen["config"], {"threads": 2, "kolach_quiet": True, "kolach_debug": False})
             self.assertEqual(list(config_dir.iterdir()), [])  # removed once Snakemake returns
         cmd = seen["cmd"]
         self.assertNotIn("--cores", cmd)
@@ -1105,6 +1107,23 @@ class TestKolachDbEnvAndCliArch(unittest.TestCase):
                 self.assertIn("--database-dir", err.getvalue())
                 self.assertIn("KOLACH_DB", err.getvalue())
 
+    def test_pathway_progress_respects_quiet_and_uses_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ko00001.json").write_text('{"name": "root", "children": []}')
+            table = root / "input.tsv"
+            table.write_text("gene_id\taccepted_ko\ng1\tK00001\n")
+            args = ["pathway", "-a", str(table), "-D", tmp, "-o", str(root / "out.tsv")]
+            for flags in (["--quiet"], []):
+                with self.subTest(flags=flags), contextlib.redirect_stdout(io.StringIO()) as out, \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    cli.main(flags + args)
+                    self.assertEqual(out.getvalue(), "")
+                    if flags:
+                        self.assertNotIn("[kolach]", err.getvalue())
+                    else:
+                        self.assertIn("[kolach] Wrote", err.getvalue())
+
     def test_root_quiet_and_debug_flags_and_logging_behavior(self):
         # Root -q and -d do not conflict with annotate's -q (--slurm-partition) or -d (--databases).
         args = parse("-q", "annotate", "-p", "p.faa", "-D", "db", "-d", "kofam", "-x", "slurm", "-A", "A", "-q", "cpu")
@@ -1122,19 +1141,19 @@ class TestKolachDbEnvAndCliArch(unittest.TestCase):
             TestDatabaseDetection.make_db(tmp, ["kofam"])
             with mock.patch.object(cli, "check_annotation_dependencies"), \
                     mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
-                    mock.patch.object(cli, "run_workflow", return_value=0), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run, \
                     contextlib.redirect_stderr(io.StringIO()) as err_quiet:
                 cli.main(["-q", "annotate", "-p", "p.faa", "-D", tmp])
             self.assertNotIn("using downloaded databases", err_quiet.getvalue())
+            self.assertTrue(run.call_args.kwargs["quiet"])
 
             with mock.patch.dict(os.environ, {"KOLACH_DB": tmp}, clear=False), \
-                    mock.patch.object(cli, "check_annotation_dependencies"), \
-                    mock.patch("kolach.analysis.integrate.read_fasta_ids", return_value=["g1"]), \
-                    mock.patch.object(cli, "run_workflow", return_value=0), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run, \
                     contextlib.redirect_stderr(io.StringIO()) as err_debug:
-                cli.main(["-d", "annotate", "-p", "p.faa"])
+                cli.main(["-d", "download", "-d", "kofam", "-n"])
             self.assertIn("DEBUG", err_debug.getvalue())
             self.assertIn("KOLACH_DB", err_debug.getvalue())
+            self.assertTrue(run.call_args.kwargs["debug"])
 
     def test_grouped_help_and_examples_and_kolach_db_docs(self):
         parser = cli.build_parser()

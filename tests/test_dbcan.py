@@ -550,12 +550,13 @@ else:
         env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
                "DBCAN_FIXTURE": str(self.native), "PYTHONPATH": str(root / "src"),
                "XDG_CACHE_HOME": str(self.root / "cache")}
-        cmd = [sys.executable, "-m", "kolach.cli", "annotate", "--databases", "dbcan",
+        cmd = [sys.executable, "-m", "kolach.cli", "--debug", "annotate", "--databases", "dbcan",
                "--protein-fasta", str(self.fasta), "--database-dir", str(database),
                "--output-dir", str(out), "--add-pathways"]
         # cli.py is an executable module; Snakemake uses the same isolated cwd.
         result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("DEBUG kolach.utils.exec: Running command: run_dbcan CAZyme_annotation", result.stderr)
         summary = out / "annotations/kolach_annotations.tsv"
         evidence = out / "annotations/kolach_evidence.tsv"
         self.assertTrue(summary.exists())

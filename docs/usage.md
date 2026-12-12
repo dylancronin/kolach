@@ -4,6 +4,8 @@ This guide walks through every `kolach` workflow in detail. For a complete list 
 
 > **Tip:** Set `export KOLACH_DB=/path/to/databases` to avoid repeating `--database-dir` on every command.
 
+Place global logging flags before the subcommand. For example, `kolach --quiet pathway` suppresses Kolach progress messages and keeps warnings and errors. Use `kolach --debug annotate` to log the commands Kolach runs. Kolach writes logs to stderr so output such as `kolach check --json` stays readable on stdout. Snakemake and external tools can still emit their own messages.
+
 ## 1. Download Databases
 
 ```bash
@@ -196,7 +198,7 @@ Key options:
 - `-o/--output-dir`: Destination directory (must differ from `--annotation-dir` so original reports remain intact).
 - `-r/--reaction-threshold` / `-k/--ko-threshold`: Minimum fraction of a route's reactions present (default `0.7`) and minimum KO coverage (default `0.6`).
 - `-R/--reactions-file` / `-P/--pathways-file`: Custom reaction and EMERGE pathway TSVs.
-- `-D/--database-dir`: Directory containing `kegg_modules.json` (defaults to the cache recorded by the `annotate` run).
+- `-D/--database-dir`: Directory containing `kegg_modules.json`. The run's recorded cache takes precedence over `KOLACH_DB` when this option is omitted.
 - `-U/--include-signature` / `-W/--write-matrices`: Include KEGG signature modules / write the wide `kolach_kegg_module_matrix.tsv`.
 - `-i/--genome-id`: Override the genome name for single-FASTA runs.
 - `-m/--metadata`: Optional per-genome metadata TSV joined into the specialisation tables.

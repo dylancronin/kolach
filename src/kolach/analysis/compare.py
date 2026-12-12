@@ -30,10 +30,13 @@ from kolach.metabolism.modules import MODULE_ID
 from kolach.metabolism.specialise import parse_bool, parse_kos
 from kolach.run.layout import ANNOTATIONS, read_path
 from kolach.run.metadata import load_genome_metadata
+from kolach.utils.logging import get_logger
 from kolach.utils.tables import (
     check_shape, lookup, parse_distinct, parse_table, raise_first_problem, read_table, repeated_rows, scan_table, strip,
     write_table,
 )
+
+logger = get_logger(__name__)
 
 FEATURE_TYPES = ("ko", "pathway", "cazy", "specialisation", "module", "cazy-substrate")
 UNGROUPED = "UNGROUPED"
@@ -724,8 +727,8 @@ def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=
                                   cazy_substrates_table=cazy_substrates_table)
     assigned, ungrouped = assign_groups(found.genomes, groups, include_ungrouped)
     if verbose and ungrouped and not include_ungrouped:
-        print(f"[kolach] {len(ungrouped)} genome(s) without a group are excluded (use --include-ungrouped "
-              f"to compare them as {UNGROUPED!r}), e.g. {ungrouped[0]}")
+        logger.info(f"{len(ungrouped)} genome(s) without a group are excluded (use --include-ungrouped "
+                    f"to compare them as {UNGROUPED!r}), e.g. {ungrouped[0]}")
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -748,10 +751,10 @@ def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=
         summary[feature_type] = {"features": enrichment.height, **q,
                                  "lambdas": [round(value, 10) for value in q["lambdas"]]}
         if q["pi0"] is None and verbose:
-            print(f"[kolach] Warning: could not estimate pi0 for {feature_type}; q-values are NA")
+            logger.warning(f"could not estimate pi0 for {feature_type}; q-values are NA")
         if verbose:
-            print(f"[kolach] {feature_type}: {enrichment.height} features tested; "
-                  f"wrote {paths[f'{feature_type}_enrichment']}")
+            logger.info(f"{feature_type}: {enrichment.height} features tested; "
+                        f"wrote {paths[f'{feature_type}_enrichment']}")
 
     group_members = {group: sorted(genome for genome, member_of in assigned.items() if member_of == group)
                      for group in sorted(set(assigned.values()))}
@@ -776,5 +779,5 @@ def compare_groups(annotation_table, groups_file, output_dir, *, annotation_dir=
     paths["metadata"] = out / "kolach_compare_metadata.json"
     paths["metadata"].write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     if verbose:
-        print(f"[kolach] Please cite the enrichment method: {CITATION}")
+        logger.info(f"Please cite the enrichment method: {CITATION}")
     return paths

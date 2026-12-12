@@ -1,5 +1,9 @@
 from pathlib import Path
 
+from kolach.utils.logging import configure_logging
+
+configure_logging(quiet=config.get("kolach_quiet", False), debug=config.get("kolach_debug", False))
+
 DB_DIR = Path(config["database_dir"]).expanduser().resolve()
 SELECTED_DBS = set(config.get("databases", []))
 
