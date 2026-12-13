@@ -1,22 +1,10 @@
 # dbCAN / CAZy annotation
 
-## Design and reference implementation
+## How Kolach annotates CAZymes
 
-Kolach uses the three searches in dbCAN 5.2.9: family HMMs, subfamily HMMs,
-and DIAMOND against CAZy. This is annotation of supplied proteins; no genes,
-clusters, secretion signals, or metabolic guilds are predicted here.
-
-The reference is DRAM2 commit `4536cd93c97c07d783fab9e9ef99e56b271f3782`:
-
-- [dbCAN module](https://github.com/BortonWrightonLabs/DRAM/blob/4536cd93c97c07d783fab9e9ef99e56b271f3782/modules/nf-core/rundbcan/cazymeannotation/main.nf)
-  runs `run_dbcan CAZyme_annotation --mode protein`, with dbCAN 5.2.9 and
-  DIAMOND 2.2.5 in its environment specification.
-- [Table conversion](https://github.com/BortonWrightonLabs/DRAM/blob/4536cd93c97c07d783fab9e9ef99e56b271f3782/bin/combine_annotations.py)
-  imports the family and subfamily HMM tables, then selects the first non-null
-  value per gene. Multiple domains can consequently disappear from its summary.
-  Kolach preserves every reported domain and summarizes distinct values.
-- The old `assets/internal/prepare_databases.py` still names V12 resources;
-  these are not the complete modern run_dbcan bundle and are not used here.
+Kolach runs dbCAN 5.2.9 in protein mode. It searches family and subfamily HMMs
+and uses DIAMOND to search CAZy. Kolach records individual hits in the
+evidence table and summarises distinct values per gene.
 
 The modern [database definitions](https://github.com/bcb-unl/run_dbcan/blob/v5.2.9/dbcan/constants/databases_constants.py)
 contain four CAZyme assets: `CAZy.dmnd`, `dbCAN.hmm`, `dbCAN-sub.hmm`, and
@@ -24,14 +12,13 @@ contain four CAZyme assets: `CAZy.dmnd`, `dbCAN.hmm`, `dbCAN-sub.hmm`, and
 the downloader saves it as `dbCAN-sub.hmm`. The fixed S3 release is
 `db_v5-2-9_5-5-2026`; the HTTP `db_current` source is a moving snapshot.
 
-We reuse the upstream searches, overlap filtering, and recommendations instead
-of reimplementing them. All passing hits contribute annotations, independently
-of the separate multi-method recommendation. Family/EC pairs are extracted only
-within a subfamily domain; unrelated domains are never cross-joined. Evidence
-is distinct from KO consensus and does not add a fourth KO voter.
+All hits that pass dbCAN filtering contribute annotations. Kolach records
+the multi-method recommendation separately. It pairs a family and EC number
+only when they occur in the same subfamily domain. This evidence contributes
+to substrate calls and stays separate from KO voting.
 
 `kolach annotate --add-specialisations` uses the `dbcan_family_ec` pairs to call
-CAZy substrates with DRAM2's current rules (see
+CAZy substrates with the bundled rules (see
 [specialisation](specialisation.md#6-cazy-substrates-from-dbcan)). CAZy families
 alone do not establish substrate usage.
 
@@ -45,13 +32,13 @@ environment and must be installed separately when using pip alone. No separate
 dbCAN environment or PATH adjustment is needed.
 
 ```sh
-kolach download --databases dbcan --database-dir kolach-db
+kolach download --databases kofam dbcan --database-dir kolach-db
 kolach annotate --databases kofam dbcan --protein-fasta proteins.faa \
-  --database-dir kolach-db --output-dir results --threads 4
+  --database-dir kolach-db --output-dir results --threads 4 --keep-tool-outputs
 ```
 
 `--databases dbcan` alone also works: all input genes remain in the integrated
-table, with empty KO calls. Existing defaults remain KOfam-only. Searches use
+table, with empty KO calls. If you omit `--databases`, Kolach uses the available annotation databases. Searches use
 the upstream default E-values (DIAMOND `1e-102`, HMMs `1e-15`) and HMM coverage
 (`0.35`). Only positive thread allocations are accepted. The downloader writes
 its success marker after validating the HMM, DIAMOND, and mapping files. The
@@ -71,9 +58,12 @@ modified during validation.
 
 | Output | Contents |
 |---|---|
-| `dbcan_overview.tsv` | Overview-style summary, one row per input protein in FASTA order |
-| `kolach_annotations.tsv` | Existing KO fields followed by optional dbCAN summary columns |
-| `kolach_evidence.tsv` | KO evidence plus every dbCAN domain/alignment |
+| `tools/dbcan/overview.tsv` (with `--keep-tool-outputs`) | Overview-style summary, one row per input protein in FASTA order |
+| `annotations/kolach_annotations.tsv` | Existing KO fields followed by optional dbCAN summary columns |
+| `annotations/kolach_evidence.tsv` | KO evidence plus every dbCAN domain/alignment |
+
+For multiple genomes, each overview is at `tools/dbcan/<genome>/overview.tsv`.
+The raw file paths below are relative to the directory containing the overview.
 
 Successful default runs remove temporary dbCAN search files and intermediate
 evidence after integration. They leave no dbCAN raw-output directory or separate
@@ -136,8 +126,8 @@ Import a normalized summary alongside existing KO search tables:
 
 ```sh
 kolach integrate --protein-fasta proteins.faa \
-  --kofam-table results/kofam_annotations.tsv \
-  --dbcan-table results/dbcan_overview.tsv --output-file combined.tsv
+  --kofam-table results/tools/kofam/annotations.tsv \
+  --dbcan-table results/tools/dbcan/overview.tsv --output-file combined.tsv
 ```
 
 Standalone integration of an overview adds summary columns only. Domain evidence
@@ -161,8 +151,4 @@ presence.
 Run `PYTHONPATH=src python -m unittest discover -s tests -v`.
 The dbCAN tests need no database downloads. The optional Snakemake test runs
 the real DAG with deterministic executable stand-ins and checks reruns and
-pathway enrichment. Live reference validation is documented under
-`tests/dbcan_validation/` and invokes DRAM2's unmodified dbCAN Nextflow process.
-The [completed comparison](https://github.com/dylancronin/kolach/blob/main/tests/dbcan_validation/RESULTS.md) matched all
-360 native records and upstream recommendations on the 3,096-protein test input,
-while preserving 18 summary values dropped by DRAM2's combiner.
+pathway enrichment.

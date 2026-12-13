@@ -27,10 +27,10 @@ kolach [-h] [-V] [-q | -d] {download,annotate,integrate,pathway,specialise,repor
 | [`kolach annotate`](#kolach-annotate) | Annotate input proteins (or a nucleotide genome via pyrodigal) with KEGG Orthology identifiers. |
 | [`kolach integrate`](#kolach-integrate) | Integrate annotation tables into a unified consensus table. |
 | [`kolach pathway`](#kolach-pathway) | Annotate KO identifiers in an annotation table with KEGG categories, subcategories, and pathways. |
-| [`kolach specialise`](#kolach-specialise) | Re-evaluate pathways, KEGG modules, and AnnoGuild specialisations from a completed annotation run. |
+| [`kolach specialise`](#kolach-specialise) | Re-evaluate EMERGE pathways, KEGG modules, and metabolic specialisations from a completed run. |
 | [`kolach report`](#kolach-report) | Write an interactive HTML viewer of KEGG pathway maps coloured by a run's accepted and alternative KOs. |
 | [`kolach plot-genome`](#kolach-plot-genome) | Write a circular genome plot (HTML, with SVG/PNG download) labelling the EMERGE pathway functions and CAZy substrates encoded on each contig. |
-| [`kolach compare`](#kolach-compare) | Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation pathways are enriched in groups of genomes (anvi'o functional enrichment). |
+| [`kolach compare`](#kolach-compare) | Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation pathways are enriched in groups of genomes. |
 | [`kolach export`](#kolach-export) | Export Kolach consensus annotations to GFF3, GenBank, anvi'o, KEGG Mapper, or FASTA formats. |
 | [`kolach check`](#kolach-check) | Verify installed tool versions, GPU availability, database completeness, and Slurm profile. |
 
@@ -167,7 +167,7 @@ kolach annotate [-h] (-p PROTEIN_FASTA [PROTEIN_FASTA ...] | -g GENOME_FASTA [GE
 | `-e`, `--heuristic-e-value` | `nonnegative_float` | `1e-05` | Maximum E-value for KOfam hit rescue consideration (default: 1e-5). |
 | `-n`, `--eggnog-min-bitscore` | `nonnegative_float` | `60.0` | Minimum eggNOG bit score to retain KO assignment during integration (default: 60.0). |
 | `-E`, `--eggnog-max-evalue` | `nonnegative_float` | `1e-05` | Maximum eggNOG e-value to retain KO assignment during integration (default: 1e-5). |
-| `-u`, `--eggnog-filter-multi` | `disambiguate`, `none` | `disambiguate` | eggNOG multi-KO filtering strategy: disambiguate against other tools (default) or none. |
+| `-u`, `--eggnog-filter-multi` | `disambiguate`, `none` | `disambiguate` | Resolve multiple eggNOG KOs using supporting calls (default) or keep all candidates. |
 | `-c`, `--conflict-strategy` | `multiple`, `priority` | `multiple` | Consensus conflict strategy for disjoint calls: multiple (default: sets accepted_ko and ko to '-', records conflicting alternatives in alternative_kos; recommended for downstream pathway tools to avoid false multifunctional enzyme inference) or priority (selects top method in hierarchy: kofam > eggnog > deepkoala). |
 | `-P`, `--add-pathways` | flag | `False` | Annotate accepted KOs with KEGG categories, subcategories, and pathways in the output table. |
 
@@ -176,7 +176,7 @@ kolach annotate [-h] (-p PROTEIN_FASTA [PROTEIN_FASTA ...] | -g GENOME_FASTA [GE
 | Flag | Type / Choices | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `-o`, `--output-dir` | `str` | `kolach_output` | Directory where output files will be written (default: kolach_output). |
-| `-S`, `--add-specialisations` | flag | `False` | Predict genome-level pathways, KEGG modules, and AnnoGuild guilds. Also runs dbCAN (CAZy substrates) and GraftM (marker refinement); needs `kolach download --databases dbcan graftm`. |
+| `-S`, `--add-specialisations` | flag | `False` | Score EMERGE pathways and KEGG modules and assign metabolic guilds per genome. Also runs dbCAN (CAZy substrates) and GraftM (marker refinement); needs `kolach download --databases dbcan graftm`. |
 | `-U`, `--include-signature` | flag | `False` | Include KEGG signature modules with --add-specialisations. |
 | `-W`, `--write-matrices` | flag | `False` | Write the wide KEGG module matrix with --add-specialisations. |
 | `-R`, `--add-report` | flag | `False` | Write visualizations/kolach_pathways.html, an interactive viewer of every KEGG map coloured by accepted and alternative KOs, with per-gene evidence (and module completeness with --add-specialisations). Needs kegg_maps.json from `kolach download`. |
@@ -235,7 +235,7 @@ kolach integrate [-h] [-p PROTEIN_FASTA] [-k KOFAM_TABLE] [-K DEEPKOALA_TABLE] [
 | `-k`, `--kofam-table` | `str` | — | Path to KOfam annotations TSV. |
 | `-K`, `--deepkoala-table` | `str` | — | Path to DeepKOALA annotations TSV. |
 | `-g`, `--eggnog-table` | `str` | — | Path to eggNOG annotations TSV. |
-| `-d`, `--dbcan-table` | `DBCAN_TABLE` | — | Normalized dbcan_overview.tsv (supplementary evidence, not a KO voter). |
+| `-d`, `--dbcan-table` | `DBCAN_TABLE` | — | Normalized dbCAN overview TSV for supplementary CAZyme evidence. |
 | `-D`, `--database-dir` | `str` | — | Path to database directory to load KO definitions from ko_list (defaults to $KOLACH_DB if set). |
 
 ### Outputs
@@ -253,7 +253,7 @@ kolach integrate [-h] [-p PROTEIN_FASTA] [-k KOFAM_TABLE] [-K DEEPKOALA_TABLE] [
 | `-e`, `--heuristic-e-value` | `nonnegative_float` | `1e-05` | Maximum E-value for KOfam hit rescue consideration, reported in the evidence table (default: 1e-5). |
 | `-n`, `--eggnog-min-bitscore` | `nonnegative_float` | `60.0` | Minimum eggNOG bit score to retain KO assignment during integration (default: 60.0). |
 | `-E`, `--eggnog-max-evalue` | `nonnegative_float` | `1e-05` | Maximum eggNOG e-value to retain KO assignment during integration (default: 1e-5). |
-| `-u`, `--eggnog-filter-multi` | `disambiguate`, `none` | `disambiguate` | eggNOG multi-KO filtering strategy: disambiguate against other tools (default) or none. |
+| `-u`, `--eggnog-filter-multi` | `disambiguate`, `none` | `disambiguate` | Resolve multiple eggNOG KOs using supporting calls (default) or keep all candidates. |
 | `-c`, `--conflict-strategy` | `multiple`, `priority` | `multiple` | Consensus conflict strategy for disjoint calls: multiple (default: sets accepted_ko and ko to '-', records conflicting alternatives in alternative_kos; recommended for downstream pathway tools to avoid false multifunctional enzyme inference) or priority (selects top method in hierarchy: kofam > eggnog > deepkoala). |
 | `-P`, `--add-pathways` | flag | `False` | Annotate accepted KOs with KEGG categories, subcategories, and pathways in the output table. |
 
@@ -293,7 +293,7 @@ kolach pathway [-h] -a ANNOTATION_TABLE [-D DATABASE_DIR] [-k KO_COLUMN] -o OUTP
 
 ## `kolach specialise`
 
-Re-evaluate pathways, KEGG modules, and AnnoGuild specialisations from a completed annotation run.
+Re-evaluate EMERGE pathways, KEGG modules, and metabolic specialisations from a completed run.
 
 ```text
 kolach specialise [-h] -a ANNOTATION_DIR -o OUTPUT_DIR [-i GENOME_ID] [-m METADATA] [-D DATABASE_DIR] [-r REACTION_THRESHOLD] [-k KO_THRESHOLD] [-R REACTIONS_FILE] [-P PATHWAYS_FILE] [-U] [-W]
@@ -394,7 +394,7 @@ kolach plot-genome [-h] -a ANNOTATION_DIR [-F GFF [GFF ...]] [-c CONTIGS [CONTIG
 
 ## `kolach compare`
 
-Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation pathways are enriched in groups of genomes (anvi'o functional enrichment).
+Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation pathways are enriched in groups of genomes.
 
 ```text
 kolach compare [-h] [-d ANNOTATION_DIR] [-a ANNOTATION_TABLE] [-c GENOME_COLUMN] [-k KO_COLUMN] [-g GROUPS] [-z METADATA] [-l GROUP_COLUMN] [-u] [-f {ko,pathway,cazy,specialisation,module,cazy-substrate} [{ko,pathway,cazy,specialisation,module,cazy-substrate} ...]] [-D DATABASE_DIR] [-m METABOLIC_PATHWAYS_TABLE] [-M MODULES_TABLE] [-C CAZY_SUBSTRATES_TABLE] [-q QLAMBDA] -o OUTPUT_DIR
@@ -413,7 +413,7 @@ kolach compare [-h] [-d ANNOTATION_DIR] [-a ANNOTATION_TABLE] [-c GENOME_COLUMN]
 
 | Flag | Type / Choices | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `-g`, `--groups` | `GROUPS` | — | TSV with a header: 'item' (anvi'o groups-txt) or 'genome', and 'group' (alternative to --metadata with --group-column). |
+| `-g`, `--groups` | `GROUPS` | — | TSV with genome names in the first column and a separate 'group' column (alternative to --metadata with --group-column). |
 | `-z`, `--metadata` | `METADATA` | — | Per-genome metadata TSV; use with --group-column as an alternative to --groups. |
 | `-l`, `--group-column` | `GROUP_COLUMN` | — | Column in --metadata naming each genome's group (alternative to --groups). |
 | `-u`, `--include-ungrouped` | flag | `False` | Compare genomes missing from --groups as a group named 'UNGROUPED' (default: exclude them). |
@@ -441,7 +441,7 @@ kolach compare [-h] [-d ANNOTATION_DIR] [-a ANNOTATION_TABLE] [-c GENOME_COLUMN]
 # Test KO and KEGG module enrichment using metadata groups
 kolach compare -d kolach_out -z metadata.tsv -l habitat -f ko module -o compare_out
 
-# Test KEGG pathway enrichment using an anvi'o-style groups TSV
+# Test KEGG pathway enrichment using a groups TSV
 kolach compare -d kolach_out -g groups.tsv -f pathway -D /path/to/kolach-db -o compare_out
 ```
 

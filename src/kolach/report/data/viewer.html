@@ -640,7 +640,7 @@ function czSearchIndex() {
 function renderCzBar() {
   const stale = CZ.stale ? ` <b>${CZ.stale} substrate call(s) in the run's <code>kolach_cazy_substrates.tsv</code> differ</b> (made with older rules?); the calls shown use this kolach version's rules.` : "";
   $("czBar").innerHTML = `<div class="itabs" style="margin:4px 0 6px"><button data-czm="subs"${czMode === "subs" ? ' class="active"' : ""}>CAZy substrates</button><button data-czm="fams"${czMode === "fams" ? ' class="active"' : ""}>CAZyme families</button></div>
-    <p class="hint" style="margin:4px 0 8px">dbCAN calls from <code>kolach_annotations.tsv</code>. A genome has a substrate when one of its genes carries one of the substrate's DRAM2 family;EC pairs (the same rules <code>--add-specialisations</code> uses for its CAZy columns). Polymer substrates count toward the generalist and macromolecule-degrader labels; the others are reported only.${stale}${CZ.malformed ? ` ${CZ.malformed} gene(s) had an unreadable dbcan_family_ec value and were skipped.` : ""}</p>`;
+    <p class="hint" style="margin:4px 0 8px">dbCAN calls from <code>kolach_annotations.tsv</code>. A genome has a substrate when one of its genes carries one of the substrate's family/EC pairs (the same rules <code>--add-specialisations</code> uses for its CAZy columns). Polymer substrates count toward the generalist and macromolecule-degrader labels; the others are reported only.${stale}${CZ.malformed ? ` ${CZ.malformed} gene(s) had an unreadable dbcan_family_ec value and were skipped.` : ""}</p>`;
 }
 
 let HAY = null, MHAY = null, PHAY = null;
@@ -829,8 +829,7 @@ $("rules").innerHTML = `
 <span class="chip accepted">accepted</span> when any gene of the genome has one of those KOs as its <code>accepted_ko</code>;
 <span class="chip alternative">alternative</span> when none is accepted but a gene lists one in <code>alternative_kos</code>
 (minority, conflicting, or heuristic-rescued KOfam calls kolach kept but did not accept); otherwise it is not called. Boxes with a
-tool hit that failed its cut-off (and was not kept as an alternative) get a dashed outline. This is the same "any KO of the box" rule that KEGG Mapper and anvi'o's
-<code>anvi-draw-kegg-pathways</code> use.</p>
+tool hit that failed its cut-off (and was not kept as an alternative) get a dashed outline.</p>
 <p><b>Layouts.</b> "Untangled" redraws a map as a layered graph: compounds joined by the reactions between them, with the KO
 boxes that catalyse the same reaction stacked together, or, on maps without reactions, the KEGG relations between proteins
 (arrows activate or express, bars inhibit, dashed lines are indirect, +p and similar mark modifications). Boxes and complexes
@@ -855,7 +854,7 @@ placements replacing ambiguous KOs by refined markers (for example K00370 become
 refinement it needs could not be assessed is <span class="chip weak">unresolved</span> rather than absent. The genome labels (specialisation,
 nitrogen and sulfur roles) are derived from the called pathways.</p>
 <p><b>dbCAN CAZymes</b> (runs annotated with dbCAN). Each gene's dbCAN families, dbCAN-sub substrate and family;EC pairs come from
-<code>kolach_annotations.tsv</code>. A genome has a <b>CAZy substrate</b> when any gene carries any family;EC pair of that substrate's DRAM2 rules
+<code>kolach_annotations.tsv</code>. A genome has a <b>CAZy substrate</b> when any gene carries any family;EC pair in that substrate's rules
 (subfamilies count as their family, and ECs must match exactly). Polymer substrates count toward the generalist and macromolecule-degrader labels;
 the rest are reported only. A family view shows which ECs a family is paired with and which substrates those pairs decide.</p>`;
 
@@ -2512,7 +2511,7 @@ function openSubstrate(id, keep) {
   $("mapStats").textContent = `${s.rules.map(([a]) => a).join(", ")} · ${c[1].length} of ${new Set(s.rules.flatMap(([, p]) => p)).size} pairs found in ${genome}`;
   $("keggLink").hidden = true;
   if (!keep) $("mapSearch").value = "";
-  // One block per DRAM2 rule; its family;EC pairs wrap into rows sized to the canvas.
+  // One block per substrate rule; its family;EC pairs wrap into rows sized to the canvas.
   const box = svg.getBoundingClientRect(), cw = box.width || 1000, ch = box.height || 700;
   const items = s.rules.map(([alias, pairs]) => ({ alias, pairs: pairs.map((p) => { const [fam, ec] = p.split(";"); return { p, fam, ec: ec.replace(/^EC:/, "EC "), w: Math.max(textWidth(fam, 9, 600), textWidth(ec, 7.5)) + 14 }; }) }));
   const area = items.reduce((a, it) => a + it.pairs.reduce((b, q) => b + (q.w + 4) * 31, 0) + 40 * 300, 0);
@@ -2520,7 +2519,7 @@ function openSubstrate(id, keep) {
   let y = 40, width = 0;
   for (const it of items) {
     const found = it.pairs.filter((q) => have.has(q.p)).length;
-    const head = `DRAM2 rule: ${it.alias} (${found} of ${it.pairs.length} pairs found)`;
+    const head = `Substrate rule: ${it.alias} (${found} of ${it.pairs.length} pairs found)`;
     let x = 10, rowY = y + 24, rowW = 0;
     const pos = [];
     for (const q of it.pairs) { if (x + q.w > W && x > 10) { x = 10; rowY += 31; } pos.push([x, rowY]); x += q.w + 4; rowW = Math.max(rowW, x); }
@@ -2543,7 +2542,7 @@ function openSubstrate(id, keep) {
   $("tab-summary").innerHTML = `<div class="card"><h3>${esc(czName(id))} ${czChip(c[0])}</h3><div class="mid">${esc(id)}</div>
       <div class="hint">${s.poly ? "Polymer substrate: counts toward the generalist and macromolecule-degrader labels." : "Reported only; does not count toward the genome labels."}</div>
       <h4>Found pairs</h4><div>${c[1].length ? c[1].map((p) => `<span class="chip accepted">${esc(p)}</span>`).join("") : "–"}</div>
-      <p class="hint">Called when any gene carries any pair of these DRAM2 rules. Green: a gene has the pair; dashed: the family is present with another EC.</p></div>
+      <p class="hint">Called when any gene carries any family/EC pair in these rules. Green: a gene has the pair; dashed: the family is present with another EC.</p></div>
     ${genomes.length > 1 ? `<div class="card"><h4>Other genomes</h4>${genomes.filter((g) => g !== genome).map((g) => `<div>${czChip((czCall(id, g) || [])[0])} ${esc(g)}</div>`).join("")}</div>` : ""}`;
   czGeneList(rows);
   $("tab-kolist").dataset.title = "Genes";

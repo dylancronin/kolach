@@ -4,7 +4,7 @@
 
 `kolach` provides unified workflows to download databases, predict genes, and assign KEGG Orthology (KO) identifiers using three complementary methods, then reconciles their outputs into a single consensus table with full provenance:
 
-- **KOfam**: Profile HMM searches with bitscore thresholds and heuristic rescue (HMMER 3.4 via `pyhmmer`, matching `hmmsearch --tblout` exactly).
+- **KOfam**: Profile HMM searches with bitscore thresholds and heuristic rescue (HMMER 3.4 via `pyhmmer`).
 - **DeepKOALA**: Deep learning GRU models for complete (`full`) or fragmented (`frag`) sequences.
 - **eggNOG**: Orthology assignment via DIAMOND or MMseqs2, plus supplementary Pfam, COG, EC, and preferred gene names.
 
@@ -12,10 +12,10 @@
 
 - **Multi-tool consensus with full provenance**: Strict single-KO `accepted_ko` calls, `alternative_kos`, KOfam heuristic rescue preservation, and long-form per-hit evidence (`kolach_evidence.tsv`). See [Consensus & Integration](docs/consensus.md).
 - **CAZyme annotation (`--databases dbcan`)**: Runs dbCAN 5.2.9 family/subfamily HMMs and CAZy DIAMOND searches, appending summary columns and domain-level evidence. See [dbCAN / CAZy Annotation](docs/dbcan.md).
-- **Metabolic specialisation (`--add-specialisations`)**: Evaluates AnnoGuild's EMERGE pathway rules and guild priorities, refines shared KOs (`pmoA`/`amoA`, `dsrA`/`rdsrA`, `narG`/`nxrA`, ...) with GraftM placement, calls CAZy substrates with DRAM2 rules, and computes KEGG module completeness. See [Metabolic Specialisation](docs/specialisation.md).
+- **Metabolic specialisation (`--add-specialisations`)** scores EMERGE pathways, evaluates KEGG module completeness, identifies CAZy substrates and assigns metabolic guild labels per genome. GraftM refines shared KOs such as `pmoA`/`amoA`. See [Metabolic Specialisation](docs/specialisation.md).
 - **Interactive offline HTML reports**: Browse KEGG pathway maps (untangled or native layout), KEGG modules, EMERGE pathways, and CAZymes (`kolach report` / `--add-report`), or generate circular genome plots (`kolach plot-genome` / `--add-genome-plot`).
 - **Multi-genome & Slurm execution**: Annotate directories of FASTAs or a `--genome-sheet` TSV independently per genome, locally or distributed across Slurm (`--executor slurm`), with nucleotide gene prediction via `pyrodigal`.
-- **Comparative enrichment & exports**: Test group-level functional enrichment (`kolach compare`, porting anvi'o's enrichment statistics) and export to KEGG Mapper, anvi'o, annotated FASTA, GFF3, and GenBank (`kolach export`).
+- **Comparative enrichment & exports**: Test group-level functional enrichment (`kolach compare`) and export to KEGG Mapper, anvi'o, annotated FASTA, GFF3, and GenBank (`kolach export`).
 
 ---
 

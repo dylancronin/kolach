@@ -128,16 +128,15 @@
   instead of owner-only (0600), so a shared database directory stays
   readable by the group.
 
-- Pathway coverage corrects three AnnoGuild behaviours. Wholly absent
+- Updated pathway coverage and route selection. Wholly absent
   reactions now count in the KO-coverage denominator (their smallest
   alternative); a reaction with evidence is still scored only on its
   alternatives that have evidence. An AND containing an OR group with no evidence keeps that group as a missing slot
   instead of zeroing the route's KO coverage. A pathway is called only when one
   route meets both thresholds, and the reported coverages and route describe
   that route (the passing route with the highest KO, then reaction, coverage;
-  if none passes, the same ranking over all routes). 12 of the
-  1,485 captured AnnoGuild calls change, all from True to False; the old
-  scorer is kept as a frozen test oracle.
+  if none passes, the same ranking over all routes). In the regression suite,
+  12 of 1,485 calls changed from True to False.
 - KO integration now builds its hit, summary and evidence tables in Polars.
   Python callers receive an `Integration` named tuple. Use `result.summary`
   and `result.evidence` for the two Polars DataFrames. Each cell contains
@@ -148,23 +147,10 @@
   `export_tables`, `extract_deepkoala_records`, `extract_eggnog_records`,
   `extract_kofam_records`, `format_metric_value`, `make_evidence_record`,
   `read_eggnog_tsv` and `select_kofam_scores`.
-- Table reading and processing use polars instead of pandas (`kolach.tables`,
-  compare, specialisation, CAZy, dbCAN, GraftM, KOfam, DeepKOALA conversion);
-  pathway annotation keeps pandas. Validation for that earlier migration is
-  recorded in `tests/polars_migration_validation/`.
-  Against pandas, a million-row `kolach compare` is 33% faster but peaks at
-  about twice the memory.
-- Table reading, writing and bulk processing use pandas throughout
-  (`kolach.tables`). Every table is still checked for duplicate or missing
-  column names and records of the wrong width (a streaming `csv` pass) and
-  read as literal text; outputs, error messages and public return types are
-  unchanged (`tests/pandas_migration_validation/`). Loading a million-row
-  annotation table for `kolach compare` takes 38% less time and 83% less peak
-  memory; integration export is 32% faster.
-- The KOfam search runs HMMER 3.4 through pyhmmer (`pyhmmer==0.11.0`, as
-  dbCAN pins) instead of an `hmmsearch` subprocess. Profiles are shared across
-  `--threads` cores, so a genome's search is about 3x faster (19.7 to 6.6 min
-  on 8 CPUs); output is byte-identical (`tests/kofam_pyhmmer_benchmark/`).
+- Kolach uses Polars for table processing and checks for missing or duplicate
+  column names and records of the wrong width before loading values as text.
+- KOfam searches run HMMER 3.4 through `pyhmmer==0.11.0` and share profiles
+  across `--threads` cores.
 - `annotate --databases` defaults to every annotation database already
   downloaded in `--database-dir`.
 - Every CLI option has a single-letter short flag.
@@ -190,7 +176,7 @@
   most one function; proteins placed among non-target homologues (sHMO, NO
   dismutase) lose their accepted gate KO.
 - CAZy substrate calls (`metabolism/cazy.py`) from Kolach's dbCAN family/EC
-  pairs using DRAM2's current rules (dram-rules `3257b86`): the common sheet plus
+  pairs using the bundled rules from the common sheet plus
   the gut, aquatic and eng_sys sheets' own substrates (host glycans, β-glucans,
   marine algal polysaccharides, galactomannan). Sixteen polymer groups feed the
   guild labels (provisional grouping; peptidoglycan and oligomers excluded);
@@ -211,12 +197,10 @@
   `1e-23` cutoff when its bit score qualifies. The old parser rounded that
   input up and rejected the hit. See
   [integration validation](tests/polars_integrate_validation/RESULTS.md).
-- AnnoGuild substring matching called every rdsrA/rdsrB placement dsrA/dsrB
-  and the mmoX outgroup (`Homologues_mmoX`) mmoX, and let one protein be
-  refined by several paralogous packages.
-- The temporal-paper lookup mapped bare `Root` placements in any package to
-  norB, and qNor clades to norB; qNor now maps to norZ (K045611). `Nod`
-  (NO dismutase) placements are excluded.
+- Marker refinement distinguishes rdsrA/rdsrB from dsrA/dsrB, excludes
+  the mmoX outgroup and assigns at most one function per protein.
+- Bare `Root` placements remain unresolved. Kolach maps qNor to norZ
+  (K045611) and excludes `Nod` (NO dismutase) placements.
 
 ## Earlier — metabolic specialisation development branch
 
@@ -224,7 +208,7 @@
 
 - Offline `kolach specialise` and `annotate --add-specialisations`.
 - Explicit genome grouping by ID, annotation column, or gene/genome map.
-- Pinned AnnoGuild rules: 225 reactions and 55 pathways.
+- Bundled EMERGE rules covering 225 reactions and 55 pathways.
 - Commented expression/count evaluator replacing graphs and process pools.
   No new dependencies required.
 - Legacy product and four-column guild outputs, plus separate evidence,
@@ -252,16 +236,11 @@
 
 - Preserved 0.7/0.6 thresholds, partial reaction presence, repeated KO
   occurrences, original priorities, empty cells and None detected.
-- All 1,485 captured default pathway comparisons agree with the frozen
-  AnnoGuild scorer; kolach's corrected coverage changes 12 of them (above). Example products and
-  corrected-classifier tables agree byte-for-byte. Comammox signature diagnostics
-  intentionally differ where the old graph merged nodes.
+- Tests check example product and classification tables byte for byte.
 - Missing CAZy/refinement assessments are reported separately; KO-only outputs
   cannot reproduce calls depending on unavailable supplemental evidence.
 - GraftM/dbCAN execution, raw taxonomy interpretation and raw CAZy distillation
   are outside this change. Supply interpreted marker/verified CAZy results.
-- Initial fixtures executed unmodified legacy code with minimal adapters;
-  independent verification with actual upstream libraries is now complete.
 
 ### Final validation — 2026-10-05
 
@@ -272,9 +251,6 @@
   passed (61 tracked tests plus 28 pre-existing local tests in the untracked
   `tests/test_fixes.py`). Includes 28 specialisation tests and a real optional
   Snakemake regression test for numeric IDs and genome-grouping reruns.
-- Pinned AnnoGuild checkout `291b2329`: all 1,485 captured pathway calls and
-  coverage/signature diagnostics independently verified with actual pandas,
-  numpy, networkx, click, graphviz and pytest imports, without source adapters.
 - Standalone full example legacy tables match expected outputs byte-for-byte;
   small-rule default and relaxed-threshold examples and existing-product mode
   also pass. Editable imports work without reinstalling.

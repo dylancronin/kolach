@@ -40,8 +40,7 @@ Presence of `K00242` therefore cannot make up for the missing `K00241`.
 - **Reaction coverage is 7/8 (0.875).** Seven steps have at least one required KO.
 - **KO coverage is 10/12 (0.8333333333333334).** Sum the matched and required
   counts for all eight steps. The wholly absent step 8 counts its smallest
-  alternative, one KO, as missing. (AnnoGuild left absent steps out of the
-  denominator, which would give 10/11.)
+  alternative, one KO, as missing.
 - **Strict step completeness is 6/8 (0.75).** Steps 6 and 8 are incomplete.
 - **The module is called.** Reaction coverage clears 0.7 and KO coverage
   clears 0.6. The strict fraction is reported separately.
