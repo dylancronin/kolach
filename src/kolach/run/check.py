@@ -112,22 +112,22 @@ def check_tools() -> list[dict]:
 
 
 def _check_eggnog(directory: Path) -> dict:
-    from kolach.methods.eggnog import ANNOTATION_DATABASE_FILES, DIAMOND_DATABASE, database_file_present, mmseqs_database
+    from kolach.databases.discovery import DIAMOND_DATABASE, inspect_eggnog
 
     if directory.exists() and not directory.is_dir():
         return _check_item("eggnog", "fail", f"expected directory, found file: {directory}")
     if not directory.exists() or not any(directory.iterdir()):
         return _check_item("eggnog", "warn", "not downloaded")
-    missing = [name for name in ANNOTATION_DATABASE_FILES if not database_file_present(directory / name)]
-    diamond = database_file_present(directory / DIAMOND_DATABASE)
-    mmseqs = mmseqs_database(directory) is not None
-    if not diamond and not mmseqs:
+    assets = inspect_eggnog(directory)
+    missing = list(assets.missing)
+    if not assets.diamond and not assets.mmseqs:
         missing.append(f"{DIAMOND_DATABASE} or a complete MMseqs database")
     if missing:
         return _check_item("eggnog", "fail", f"incomplete (missing or empty {', '.join(missing)})",
                            diamond=False, mmseqs=False)
-    modes = [name for name, present in (("diamond", diamond), ("mmseqs", mmseqs)) if present]
-    return _check_item("eggnog", "ok", f"database files present ({' + '.join(modes)})", diamond=diamond, mmseqs=mmseqs)
+    modes = assets.modes
+    return _check_item("eggnog", "ok", f"database files present ({' + '.join(modes)})",
+                       diamond=assets.diamond, mmseqs=bool(assets.mmseqs))
 
 
 def check_databases(database_dir) -> list[dict]:

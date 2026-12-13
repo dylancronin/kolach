@@ -482,9 +482,27 @@ class TestSpecialisationPathways(FixtureMixin, unittest.TestCase):
         self.assertEqual(data["calls"]["bin"]["nitrogen_redox-nitrate_reduction"]["f"], [])
         # A standalone specialisation performed after annotate is valid when it used these annotations.
         specialise(annotations, self.run_dir, genome_id="bin", organized=True)
-        data = self.data()["pathways"]
+        # Fresh specialisation without a module cache must not revive old modules.
+        old = output_path(self.run_dir, "kolach_kegg_modules.tsv")
+        old.write_text("module_id\tgenome\nM00001\tbin\n")
+        os.utime(old, (0, 0))
+        payload = self.data()
+        self.assertEqual(payload["module_calls"], {"bin": {}})
+        data = payload["pathways"]
         self.assertEqual(data["source"], "run")
         self.assertEqual(data["calls"]["bin"]["Calvin_Benson-all"]["f"], ["K01601"])
+
+    def test_report_ignores_truncated_optional_metadata(self):
+        self.write_run([["g1", "K01601", "-", "-", "single_tool", "kofam"]])
+        metadata = output_path(self.run_dir, report.SPECIALISATION_METADATA)
+        metadata.parent.mkdir(exist_ok=True)
+        metadata.write_text('{"inputs":')
+        manifest = self.run_dir / RUN_MANIFEST
+        manifest.write_text(json.dumps({"inputs": [{"genome": "bin"}], "settings": {"add_specialisations": False}}))
+        for time in (1, 3):
+            os.utime(metadata, (time, time))
+            os.utime(manifest, (2, 2))
+            self.assertEqual(self.data()["pathways"]["source"], "accepted")
 
     def test_report_rescores_specialisations_after_membership_changes(self):
         rows = [["g1", "K00362", "-", "-", "single_tool", "kofam"],
@@ -706,6 +724,13 @@ class TestReportUpgrades(FixtureMixin, unittest.TestCase):
         self.assertEqual(cmp_data["ko"]["K01623"]["g"], "")
         self.assertIn("M00001", cmp_data["module"])
         self.assertIn("ko00010", cmp_data["pathway"])
+
+        # A later KO-only comparison can leave earlier enrichment files behind.
+        (cmp_dir / "kolach_compare_metadata.json").write_text(json.dumps({"features": {"ko": {}}}))
+        current = report.compare_data(cmp_dir)
+        self.assertIn("K00844", current["ko"])
+        self.assertEqual(current["module"], {})
+        self.assertEqual(current["pathway"], {})
 
         bad_cmp = self.dir / "bad_compare"
         bad_cmp.mkdir()

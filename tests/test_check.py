@@ -9,6 +9,7 @@ from unittest import mock
 
 from kolach import cli
 from kolach.run import check
+from kolach.run.manifest import database_records
 
 
 class TestCheckTools(unittest.TestCase):
@@ -140,7 +141,11 @@ class TestCheckDatabases(unittest.TestCase):
             (eggnog / ".download_complete").touch()
 
             def eggnog_check():
-                return next(item for item in check.check_databases(root) if item["name"] == "eggnog")
+                result = next(item for item in check.check_databases(root) if item["name"] == "eggnog")
+                for mode in ("diamond", "mmseqs"):
+                    selected = cli.downloaded_databases(root, eggnog_mode=mode)
+                    self.assertEqual("eggnog" in selected, result[mode])
+                return result
 
             self.assertEqual(eggnog_check()["status"], "fail")
             (eggnog / "eggnog.db").write_text("fixture")
@@ -158,6 +163,21 @@ class TestCheckDatabases(unittest.TestCase):
             self.assertFalse(result["diamond"])
             (eggnog / "eggnog_proteins.dmnd").write_text("fixture")
             self.assertTrue(eggnog_check()["diamond"])
+
+
+    def test_manifest_tracks_selected_mmseqs_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "eggnog"
+            (directory / "mmseqs").mkdir(parents=True)
+            for prefix in ("eggnog.db.mmseqs", "mmseqs/mmseqs.db"):
+                paths = [directory / f"{prefix}{suffix}" for suffix in
+                         ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype")]
+                for path in paths:
+                    path.write_text("fixture")
+                records = database_records(dict(database_dir=tmp, databases=["eggnog"], eggnog_mode="mmseqs"))
+                search = records["eggnog"]["search_db"]
+                self.assertEqual({item["path"] for item in search.values()}, {str(p.resolve()) for p in paths})
+                self.assertTrue(all("modified" in item and "sha256" not in item for item in search.values()))
 
 
 class TestCheckSlurmAndCLI(unittest.TestCase):

@@ -41,6 +41,8 @@ kolach annotate \
 
 By default `annotate` uses every annotation database (`kofam`, `eggnog`, `deepkoala`, `dbcan`) already downloaded in `--database-dir`, and prints the list it picked. Pass `--databases` to run only some of them, e.g. `--databases kofam eggnog`.
 
+For eggNOG, both `eggnog.db` and `eggnog.taxa.db` must be nonempty, along with the search index for the selected mode. Run `kolach check` to see which modes are available. Snakemake tracks these files directly, so an updated index can trigger reannotation even when the download marker stays unchanged.
+
 To start from a nucleotide genome FASTA instead of predicted proteins, pass `-g/--genome-fasta` in place of `-p/--protein-fasta`. `kolach` runs `pyrodigal` (default: `-O/--prodigal-mode meta`, metagenomic mode) to write `genes/proteins.faa`, `genes/genes.fna`, and `genes/genes.gff` (or `genes/<genome>.{faa,fna,gff}` for several genomes), then annotates the predicted proteins. Gene prediction can be tuned with `-O/--prodigal-mode {meta,single}`, `-J/--translation-table` (`auto` in `meta` mode, or a valid Prodigal genetic code integer such as `11`, `4`, `25`), and `-w/--closed-ends` (disallow genes running off contig edges); these options are rejected for protein inputs. Translation omits terminal `*` characters because DeepKOALA reads them as unknown residues.
 
 ### Several genomes in one run
@@ -219,6 +221,8 @@ kolach compare \
     --database-dir /path/to/databases \
     --output-dir kolach_compare
 ```
+
+When you reuse an output directory, `compare` checks automatically discovered metabolism tables against the current run settings and available checksums. A mismatch stops the comparison. Explicit table flags override discovery for those tables. Older directories without provenance remain readable, so check their inputs before comparing groups.
 
 Inputs:
 

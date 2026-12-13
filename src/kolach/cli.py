@@ -1,20 +1,21 @@
 import argparse
-import json
 import math
-import os
 from pathlib import Path
-import re
-import sys
 
 from kolach import package_version
+from kolach.commands import annotate, check, compare, download, export, integrate, pathway, plot_genome, report, specialise
+from kolach.databases.discovery import downloaded_databases  # noqa: F401
+from kolach.run.config import (  # noqa: F401 (public configuration helpers)
+    KOLACH_DB_ENV, annotate_config, annotate_input_spec, annotate_inputs, download_config, resolve_database_dir,
+)
 from kolach.methods.prodigal import (
-    PRODIGAL_MODES, PRODIGAL_TRANSLATION_TABLES, validate_gene_prediction_options,
+    PRODIGAL_MODES, PRODIGAL_TRANSLATION_TABLES,
 )
 from kolach.run.genomes import (  # noqa: F401 (FASTA_SUFFIXES and genome_name are re-exported)
     FASTA_SUFFIXES, check_combined_ids, expand_inputs, genome_name, load_genome_sheet, name_genomes,
 )
-from kolach.run.layout import ANNOTATIONS, read_path
-from kolach.run.manifest import RUN_MANIFEST, remove_run_manifest, write_run_manifest
+from kolach.run.manifest import RUN_MANIFEST  # noqa: F401
+from kolach.run.manifest import remove_run_manifest, write_run_manifest
 from kolach.run.workflow import (  # noqa: F401 (re-exported for callers and tests)
     DEFAULT_SLURM_JOBS,
     SLURM_PROFILE,
@@ -28,23 +29,11 @@ from kolach.run.workflow import (  # noqa: F401 (re-exported for callers and tes
     run_workflow,
     slurm_arguments,
 )
-from kolach.utils.logging import configure_logging, get_logger
+from kolach.utils.logging import configure_logging
 
-logger = get_logger(__name__)
 
-KOLACH_DB_ENV = "KOLACH_DB"
 ANNOTATE_DATABASES = ("kofam", "eggnog", "deepkoala", "dbcan")
 EXPORT_FORMATS = ("gff3", "genbank", "anvio", "kegg-mapper", "fasta")
-
-
-def resolve_database_dir(database_dir: str | None) -> str | None:
-    """Return an explicit --database-dir or fall back to the KOLACH_DB environment variable."""
-    if database_dir:
-        return database_dir
-    env_value = os.environ.get(KOLACH_DB_ENV, "").strip()
-    if env_value:
-        logger.debug("Using database directory from %s: %s", KOLACH_DB_ENV, env_value)
-    return env_value or None
 
 
 def positive_float(value: str) -> float:
@@ -948,152 +937,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def download_config(args) -> dict:
-    """Workflow config for `kolach download`, with native JSON types."""
-    database_dir = resolve_database_dir(args.database_dir)
-    return {
-        "database_dir": database_dir,
-        "databases": list(args.databases or []),
-        "deepkoala_release": args.deepkoala_release,
-        "refresh_kegg": bool(args.refresh_kegg),
-        "eggnog_mmseqs": bool(args.eggnog_mmseqs),
-    }
-
-
-def downloaded_databases(database_dir, deepkoala_release="latest", eggnog_mode="diamond") -> list:
-    """Annotation databases present in database_dir that the given settings can run.
-
-    Each check mirrors what the annotate step reads, so an auto-selected
-    database never fails mid-workflow for want of files.
-    """
-    root = Path(database_dir).expanduser()
-    found = []
-    kofam = root / "kofam"
-    if (kofam / "profiles.hmm").is_file() and (kofam / "ko_list").is_file():
-        found.append("kofam")
-    eggnog = root / "eggnog"
-    # Same gate as annotate_eggnog's db input.
-    if any((eggnog / name).exists() for name in (".download_complete", "eggnog_proteins.dmnd", "eggnog.db")):
-        from kolach.methods.eggnog import mmseqs_database
-
-        if eggnog_mode != "mmseqs" or mmseqs_database(eggnog) is not None:
-            found.append("eggnog")
-    # manifest.json is written last, so an interrupted download (an empty
-    # YYYYMM directory) does not count. "latest" picks the newest local
-    # release directory, so that one must be complete.
-    deepkoala = root / "deepkoala"
-    releases = sorted(child.name for child in deepkoala.iterdir()
-                      if child.is_dir() and re.fullmatch(r"\d{6}", child.name)) if deepkoala.is_dir() else []
-    release = releases[-1] if releases and str(deepkoala_release) == "latest" else str(deepkoala_release)
-    if (deepkoala / release / "manifest.json").is_file():
-        found.append("deepkoala")
-    dbcan = root / "dbcan"
-    if dbcan.is_dir():
-        from kolach.methods.dbcan import ASSETS
-
-        if all((dbcan / name).is_file() for name in ASSETS):
-            found.append("dbcan")
-    return found
-
-
-def annotate_config(args) -> dict:
-    """Workflow config for `kolach annotate`, with native JSON types.
-
-    Optional eggNOG settings are omitted when unset so the rules fall back to
-    upstream defaults.
-    """
-    database_dir = resolve_database_dir(args.database_dir)
-    config = {
-        "database_dir": database_dir,
-        "output_dir": args.output_dir,
-        "databases": list(args.databases if args.databases is not None
-                          else downloaded_databases(database_dir, args.deepkoala_release, args.eggnog_mode)),
-        "threads": args.threads,
-        "skip_bitscore_heuristic": args.skip_bitscore_heuristic,
-        "no_hmmer_prefiltering": args.no_hmmer_prefiltering,
-        "heuristic_bitscore_fraction": args.heuristic_bitscore_fraction,
-        "heuristic_e_value": args.heuristic_e_value,
-        "deepkoala_model": args.deepkoala_model,
-        "deepkoala_release": args.deepkoala_release,
-        "device": args.device,
-        "batch_size": args.batch_size,
-        "detail": args.detail,
-        "dbcan_keep_raw": args.dbcan_keep_raw,
-        "eggnog_mode": args.eggnog_mode,
-        "eggnog_min_bitscore": args.eggnog_min_bitscore,
-        "eggnog_max_evalue": args.eggnog_max_evalue,
-        "eggnog_filter_multi": args.eggnog_filter_multi,
-        "conflict_strategy": args.conflict_strategy,
-        "add_pathways": args.add_pathways,
-        "add_specialisations": args.add_specialisations,
-        "add_report": args.add_report,
-        "add_genome_plot": args.add_genome_plot,
-        "keep_tool_outputs": args.keep_tool_outputs,
-        "prodigal_mode": args.prodigal_mode,
-        "closed_ends": args.closed_ends,
-    }
-    genomes, input_type = annotate_input_spec(args)
-    if len(genomes) > 1:
-        config["genomes"] = genomes
-        config["input_type"] = input_type
-    elif input_type == "genome":
-        config["genome_fasta"] = genomes[0]["fasta"]
-    else:
-        config["protein_fasta"] = genomes[0]["fasta"]
-    if args.add_specialisations:
-        # Specialisation needs dbCAN's CAZy evidence; add it rather than fail.
-        config["include_signature"] = args.include_signature
-        config["write_matrices"] = args.write_matrices
-        if "dbcan" not in config["databases"]:
-            config["databases"].append("dbcan")
-        # Several genomes are grouped by the genome column the combined tables embed.
-        if len(genomes) == 1:
-            config["genome_id"] = args.genome_id or genomes[0]["name"]
-    elif (args.add_report or args.add_genome_plot) and args.genome_id and len(genomes) == 1:
-        # The report and genome plot name the one genome too.
-        config["genome_id"] = args.genome_id
-    elif args.genome_sheet and len(genomes) == 1:
-        # Preserve the sheet's genome name for single-row genome sheets.
-        config["genome_id"] = args.genome_id or genomes[0]["name"]
-    for key in ("eggnog_sensmode", "eggnog_temp_dir", "eggnog_dmnd_block_size", "eggnog_dmnd_index_chunks",
-                "prodigal_chunksize", "translation_table", "genome_sheet", "metadata"):
-        value = getattr(args, key)
-        if value is not None:
-            config[key] = value
-    if args.executor == "slurm" and args.device == "cuda" and "deepkoala" in config["databases"]:
-        resources = {"gpu": 1}
-        partition = args.slurm_gpu_partition or args.slurm_partition
-        if partition:
-            resources["slurm_partition"] = partition
-        config["deepkoala_resources"] = resources
-    return config
-
-
-def annotate_input_spec(args) -> tuple[list[dict], str]:
-    """The genomes `annotate` runs on and their input type: ``([{name, fasta}], 'genome'|'protein')``.
-
-    One FASTA keeps its gene IDs and is named after its file (or --genome-id / sheet genome).
-    Several are combined by the workflow, so their names must be unique and usable inside gene IDs.
-    """
-    if getattr(args, "genome_sheet", None):
-        return load_genome_sheet(args.genome_sheet)
-    input_type = "genome" if args.genome_fasta else "protein"
-    fastas = expand_inputs(args.protein_fasta or args.genome_fasta)
-    if len(fastas) == 1:
-        name = genome_name(fastas[0])
-        if name == "-":
-            # Without --genome-id the file name names the genome, and '-' is the tables' missing-value marker.
-            raise ValueError(f"Genome name '-' from '{fastas[0]}' cannot be used; rename the file")
-        return [{"name": name, "fasta": str(fastas[0])}], input_type
-    return name_genomes(fastas), input_type
-
-
-def annotate_inputs(args) -> list[dict]:
-    """The genomes `annotate` runs on, as [{name, fasta}]."""
-    genomes, _ = annotate_input_spec(args)
-    return genomes
-
-
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1111,48 +954,7 @@ def main(argv=None):
         )
 
     if args.command == "annotate":
-        if not (args.add_specialisations or args.add_report or args.add_genome_plot) and args.genome_id:
-            parser.error("--genome-id requires --add-specialisations, --add-report, or --add-genome-plot")
-        if not args.add_specialisations and (args.include_signature or args.write_matrices):
-            parser.error("--include-signature and --write-matrices require --add-specialisations")
-        if args.genome_id is not None and not args.genome_id.strip():
-            parser.error("--genome-id cannot be empty")
-        try:
-            args.genomes, args.input_type = annotate_input_spec(args)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        if args.input_type == "protein":
-            prediction_flags = [flag for flag, used in (("--prodigal-mode", args.prodigal_mode != "meta"),
-                                                        ("--translation-table", args.translation_table is not None),
-                                                        ("--closed-ends", args.closed_ends)) if used]
-            if prediction_flags:
-                parser.error(f"{', '.join(prediction_flags)} "
-                             f"{'applies' if len(prediction_flags) == 1 else 'apply'} only to gene prediction; "
-                             "give nucleotide genomes with --genome-fasta (or a --genome-sheet with genome_fasta)")
-        else:
-            # Checked once the input is known to be nucleotide, so protein inputs get the error above.
-            try:
-                validate_gene_prediction_options(args.prodigal_mode, args.translation_table)
-            except ValueError as exc:
-                parser.error(str(exc))
-        if args.add_genome_plot and args.input_type != "genome":
-            parser.error(
-                "--add-genome-plot requires --genome-fasta (or a --genome-sheet with genome_fasta) because "
-                "gene coordinates come from gene prediction; for protein inputs, run "
-                f"`kolach plot-genome -a {args.output_dir} -F <genes.gff> [-c <contigs.fna>]` after annotate"
-            )
-        if len(args.genomes) > 1 and args.genome_id:
-            parser.error("--genome-id applies to a single input FASTA; with several, each FASTA is one genome "
-                         "and kolach embeds genome and source_gene_id columns")
-        if args.databases is None:
-            try:
-                args.databases = downloaded_databases(args.database_dir, args.deepkoala_release, args.eggnog_mode)
-            except OSError as exc:
-                parser.error(f"cannot read --database-dir: {exc}")
-            if not args.databases:
-                parser.error(f"no annotation databases found in {args.database_dir}; run `kolach download` "
-                             "or pass --databases")
-            logger.info("using downloaded databases: %s", " ".join(args.databases))
+        annotate.validate(parser, args)
 
     slurm_args = None
     if args.command in ("download", "annotate"):
@@ -1176,329 +978,23 @@ def main(argv=None):
             parser.error(f"{', '.join(slurm_only)} require(s) --executor slurm")
 
     if args.command == "download":
-        if not args.databases and not args.refresh_kegg:
-            parser.error("--databases is required unless --refresh-kegg is given")
-        if args.eggnog_mmseqs and "eggnog" not in (args.databases or ()):
-            parser.error("--eggnog-mmseqs requires 'eggnog' in --databases")
-        config = download_config(args)
-        # A dry run resolves the release best-effort, so it still previews offline
-        # (the workflow would otherwise query GenomeNet itself).
-        if (slurm_args or args.dry_run) and "deepkoala" in config["databases"]:
-            from kolach.methods.deepkoala import resolve_release
-
-            try:
-                config["deepkoala_release"] = resolve_release(args.deepkoala_release)
-            except (OSError, ValueError) as exc:
-                if not args.dry_run:
-                    parser.exit(1, f"kolach download: error: {exc}\n")
-                logger.warning(
-                    "could not resolve the DeepKOALA release (%s); previewing it as '%s'",
-                    exc, args.deepkoala_release,
-                )
-            config["deepkoala_release_resolved"] = True
-        # A download is done when its files exist: without mtime-only triggers, a
-        # kolach upgrade that edits a rule would re-download (and need network).
-        extra = ["--rerun-triggers", "mtime"]
-        force_rules = []
-        if args.refresh_kegg:
-            # The KEGG outputs are update() files, so forcing them keeps the old copy
-            # until the replacement is validated; --keep-going tries both refreshes.
-            force_rules.extend(["download_kegg_hierarchy", "download_kegg_modules", "download_kegg_maps"])
-        if args.eggnog_mmseqs:
-            from kolach.methods.eggnog import MMSEQS_COMPLETE, mmseqs_database
-
-            eggnog_dir = Path(args.database_dir).expanduser() / "eggnog"
-            if (eggnog_dir / MMSEQS_COMPLETE).is_file() and mmseqs_database(eggnog_dir) is None:
-                force_rules.append("download_eggnog_mmseqs")
-        if force_rules:
-            extra += ["--forcerun", *force_rules]
-        if args.refresh_kegg:
-            extra.append("--keep-going")
-        if args.dry_run:
-            extra.append("-n")
-        returncode = run_workflow("download.smk", config, cores=1, slurm_args=slurm_args,
-                                  config_dir=Path(args.database_dir) / ".kolach", extra_args=extra,
-                                  quiet=args.quiet, debug=args.debug)
-        if returncode != 0:
-            sys.exit(returncode)
-
+        download.run(parser, args, slurm_args, run_workflow=run_workflow)
     elif args.command == "annotate":
-        from kolach.analysis.integrate import read_fasta_ids
-
-        if args.prodigal_chunksize is not None:
-            logger.warning(
-                "--prodigal-chunksize is deprecated and ignored (pyrodigal schedules contigs directly)"
-            )
-        config = annotate_config(args)
-        try:
-            if args.add_specialisations:
-                check_kegg_module_cache(args.database_dir)
-            if args.add_report:
-                check_kegg_maps_cache(args.database_dir)
-            check_annotation_dependencies(config["databases"], args.add_specialisations,
-                                          genome=(args.input_type == "genome"))
-            # Duplicate IDs would only be rejected at the integrate step, after
-            # every annotation method has already run.
-            gene_ids = {}
-            for genome in args.genomes:
-                ids = read_fasta_ids(genome["fasta"])
-                # An empty single protein FASTA has always been allowed through.
-                if not ids and (args.input_type == "genome" or len(args.genomes) > 1):
-                    kind = "Protein" if args.input_type == "protein" else "Genome"
-                    raise ValueError(f"{kind} FASTA '{genome['fasta']}' contains no sequences.")
-                gene_ids[genome["name"]] = ids
-            if len(args.genomes) > 1:
-                # Predicted genes are named <contig>_<n>, so contig IDs that collide
-                # once prefixed would make colliding gene IDs in the combined tables.
-                check_combined_ids(gene_ids)
-            if args.metadata:
-                # Validate now, not in summarize_genomes/specialise_genomes/build_report after every tool has run.
-                from kolach.metabolism.specialise import SPECIALISATION_COLUMNS
-                from kolach.run.metadata import load_genome_metadata
-                from kolach.run.summary import GENOME_SUMMARY_COLUMNS
-
-                reserved = set(GENOME_SUMMARY_COLUMNS)
-                if args.add_specialisations:
-                    reserved |= set(SPECIALISATION_COLUMNS)
-                load_genome_metadata(args.metadata, reserved_columns=reserved)
-        except (OSError, ImportError, ValueError) as exc:
-            parser.exit(1, f"kolach annotate: error: {exc}\n")
-        # A manifest left by an earlier run would describe outputs this run replaces.
-        manifest = Path(args.output_dir) / RUN_MANIFEST
-        if not args.dry_run:
-            try:
-                remove_run_manifest(manifest)
-            except OSError as exc:
-                parser.exit(1, f"kolach annotate: error: cannot remove {manifest}: {exc}\n")
-        extra = ["-n"] if args.dry_run else ()
-        returncode = run_workflow("annotate.smk", config, cores=args.threads, slurm_args=slurm_args,
-                                  config_dir=Path(args.output_dir) / ".kolach", extra_args=extra,
-                                  quiet=args.quiet, debug=args.debug)
-        if returncode != 0:
-            sys.exit(returncode)
-        if not args.dry_run:
-            from kolach.run.summary import compute_qc_summary, format_qc_summary
-
-            qc_summary = None
-            try:
-                qc_summary = compute_qc_summary(args.output_dir, include_specialisations=args.add_specialisations)
-            except (OSError, ValueError) as exc:
-                logger.warning("could not compute QC summary: %s", exc)
-            try:
-                write_run_manifest(manifest, config, argv=sys.argv if argv is None else ["kolach", *argv],
-                                   genomes=args.genomes, input_type=args.input_type,
-                                   qc_summary=qc_summary)
-            except (OSError, ValueError) as exc:
-                # The annotations are complete; a failed manifest must not hide that.
-                logger.warning("could not write %s: %s", manifest, exc)
-            else:
-                logger.info("Wrote run manifest to %s", manifest)
-            if qc_summary is not None:
-                # One record per line, so every line carries the log prefix.
-                for line in format_qc_summary(qc_summary).splitlines():
-                    logger.info("%s", line)
-
-    elif args.command == "integrate":
-        from kolach.analysis.integrate import integrate_annotations
-
-        integrate_annotations(
-            protein_fasta=args.protein_fasta,
-            kofam_tsv=args.kofam_table,
-            deepkoala_tsv=args.deepkoala_table,
-            eggnog_tsv=args.eggnog_table,
-            dbcan_tsv=args.dbcan_table,
-            output_tsv=args.output_file,
-            evidence_tsv=args.evidence_file,
-            database_dir=args.database_dir,
-            eggnog_min_bitscore=args.eggnog_min_bitscore,
-            eggnog_max_evalue=args.eggnog_max_evalue,
-            eggnog_filter_multi=args.eggnog_filter_multi,
-            conflict_strategy=args.conflict_strategy,
-            heuristic_bitscore_fraction=args.heuristic_bitscore_fraction,
-            heuristic_e_value=args.heuristic_e_value,
-        )
-
-        if args.add_pathways:
-            from kolach.kegg.pathways import annotate_pathways
-
-            try:
-                annotate_pathways(
-                    annotation_table=args.output_file,
-                    output_tsv=args.output_file,
-                    database_dir=args.database_dir,
-                )
-            except (ValueError, OSError) as error:
-                parser.exit(1, f"kolach integrate: error: {error}\n")
-
-    elif args.command == "specialise":
-        from kolach.metabolism.specialise import specialise
-
-        directory = Path(args.annotation_dir)
-        annotations = read_path(directory, ANNOTATIONS)
-        markers = read_path(directory, "kolach_graftm_markers.tsv")
-        if Path(args.output_dir).resolve() == directory.resolve():
-            parser.error("--output-dir must differ from --annotation-dir")
-        try:
-            for path in (annotations, markers):
-                if not path.is_file():
-                    raise FileNotFoundError(f"{path} not found; run `kolach annotate --add-specialisations` first")
-            genome_id, genome_column = args.genome_id, None
-            metadata = read_path(directory, "kolach_specialisation_metadata.json")
-            recorded = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
-            recorded_modules = recorded.get("kegg_modules") or {}
-            database_dir = args.database_dir or None
-            recorded_cache = recorded_modules.get("path")
-            if database_dir is None and not (recorded_cache and Path(recorded_cache).is_file()):
-                # No usable recorded cache: fall back to $KOLACH_DB (if unset, a
-                # missing recorded cache still fails with its own message).
-                database_dir = resolve_database_dir(None)
-            if genome_id is None:
-                # Reuse the grouping the annotate run recorded.
-                genome_id = recorded.get("genome_id")
-                genome_column = recorded.get("genome_column")
-                if genome_id is None and genome_column is None:
-                    # A multi-genome run's combined table names each gene's genome.
-                    with annotations.open(encoding="utf-8") as handle:
-                        if "genome" in handle.readline().rstrip("\r\n").split("\t"):
-                            genome_column = "genome"
-                if genome_id is None and genome_column is None:
-                    raise ValueError("No recorded genome; give --genome-id")
-            paths = specialise(
-                annotations, args.output_dir,
-                genome_id=genome_id, genome_column=genome_column,
-                markers=markers, cazy_from_dbcan=True,
-                reaction_threshold=args.reaction_threshold, ko_threshold=args.ko_threshold,
-                reactions_file=args.reactions_file, pathways_file=args.pathways_file,
-                graftm_bundle=recorded.get("graftm_bundle"),
-                database_dir=database_dir,
-                # Keep the annotate run's module options unless asked for more.
-                include_signature=args.include_signature or bool(recorded_modules.get("include_signature")),
-                write_matrices=args.write_matrices or bool(recorded_modules.get("write_matrices")),
-                metadata_path=args.metadata,
-            )
-        except (ValueError, OSError, KeyError) as error:
-            parser.exit(1, f"kolach specialise: error: {error}\n")
-        logger.info("Wrote specialisations to %s", paths["specialisations"])
-
-    elif args.command == "compare":
-        from kolach.analysis.compare import compare_groups, resolve_compare_inputs
-
-        if not args.annotation_table and not args.annotation_dir:
-            parser.error("provide --annotation-table or --annotation-dir")
-        if args.groups and (args.metadata or args.group_column):
-            parser.error("provide either --groups or --metadata with --group-column, not both")
-        if not args.groups and not (args.metadata and args.group_column):
-            parser.error("provide either --groups or both --metadata and --group-column")
-        if "pathway" in args.features and not args.database_dir:
-            parser.error(
-                f"--features pathway requires --database-dir (or set the {KOLACH_DB_ENV} environment variable)"
-            )
-        try:
-            annotation_table, metabolic_pathways, modules_table, cazy_substrates_table = resolve_compare_inputs(
-                annotation_dir=args.annotation_dir,
-                annotation_table=args.annotation_table,
-                features=args.features,
-                metabolic_pathways=args.metabolic_pathways_table,
-                modules_table=args.modules_table,
-                cazy_substrates_table=args.cazy_substrates_table,
-            )
-        except (ValueError, OSError) as error:
-            parser.exit(1, f"kolach compare: error: {error}\n")
-        if "specialisation" in args.features and not metabolic_pathways:
-            parser.error("--features specialisation requires --metabolic-pathways-table (or a run with "
-                         "metabolism/kolach_metabolic_pathways.tsv in --annotation-dir)")
-        if "module" in args.features and not modules_table:
-            parser.error("--features module requires --modules-table (or a run with "
-                         "metabolism/kolach_kegg_modules.tsv in --annotation-dir)")
-        if "cazy-substrate" in args.features and not cazy_substrates_table:
-            parser.error("--features cazy-substrate requires --cazy-substrates-table (or a run with "
-                         "metabolism/kolach_cazy_substrates.tsv in --annotation-dir)")
-        try:
-            compare_groups(
-                annotation_table, args.groups, args.output_dir,
-                features=args.features,
-                genome_column=args.genome_column, ko_column=args.ko_column,
-                database_dir=args.database_dir, metabolic_pathways=metabolic_pathways,
-                modules_table=modules_table, cazy_substrates_table=cazy_substrates_table,
-                metadata_file=args.metadata, group_column=args.group_column,
-                include_ungrouped=args.include_ungrouped, qlambda=args.qlambda,
-            )
-        except (ValueError, OSError) as error:
-            parser.exit(1, f"kolach compare: error: {error}\n")
-
-    elif args.command == "report":
-        from kolach.report.viewer import build_report
-
-        try:
-            kwargs = {}
-            if args.compare_dir is not None:
-                kwargs["compare_dir"] = args.compare_dir
-            if args.metadata is not None:
-                kwargs["metadata"] = args.metadata
-            path = build_report(args.annotation_dir, args.database_dir, args.output_file,
-                                genomes=args.genomes,
-                                genome_id=args.genome_id, **kwargs)
-        except (ValueError, OSError, KeyError) as error:
-            parser.exit(1, f"kolach report: error: {error}\n")
-        logger.info("Wrote pathway viewer to %s", path)
-
-    elif args.command == "plot-genome":
-        from kolach.report.viewer import build_genome_plot
-
-        try:
-            kwargs = {}
-            if args.metadata is not None:
-                kwargs["metadata"] = args.metadata
-            path = build_genome_plot(args.annotation_dir, args.database_dir, args.output_file,
-                                     genomes=args.genomes,
-                                     genome_id=args.genome_id, gffs=args.gff, contigs=args.contigs, **kwargs)
-        except (ValueError, OSError, KeyError) as error:
-            parser.exit(1, f"kolach plot-genome: error: {error}\n")
-        logger.info("Wrote genome plot to %s", path)
-
-    elif args.command == "export":
-        from kolach.analysis.export import export_annotations
-
-        if not args.annotation_dir and not args.annotation_table:
-            parser.error("provide --annotation-dir or --annotation-table")
-        try:
-            written = export_annotations(
-                args.output_dir,
-                annotation_dir=args.annotation_dir,
-                annotation_table=args.annotation_table,
-                formats=args.formats,
-                include_alternatives=args.include_alternatives,
-                gff=args.gff,
-                protein_fasta=args.protein_fasta,
-                contigs=args.contigs,
-                genomes=args.genomes,
-                anvio_gene_map=args.anvio_gene_map,
-            )
-        except (ValueError, OSError, KeyError) as error:
-            parser.exit(1, f"kolach export: error: {error}\n")
-        count = sum(len(paths) for paths in written.values())
-        logger.info("Exported %d file(s) to %s", count, args.output_dir)
-
-    elif args.command == "check":
-        from kolach.run.check import format_check_report, run_checks
-
-        report = run_checks(database_dir=args.database_dir, slurm_profile=args.slurm_profile)
-        print(format_check_report(report, as_json=args.json))
-        if report["exit_code"] != 0:
-            sys.exit(report["exit_code"])
-
-    elif args.command == "pathway":
-        from kolach.kegg.pathways import annotate_pathways
-
-        try:
-            annotate_pathways(
-                annotation_table=args.annotation_table,
-                output_tsv=args.output_file,
-                database_dir=args.database_dir,
-                ko_col=args.ko_column,
-            )
-        except (ValueError, OSError) as error:
-            parser.exit(1, f"kolach pathway: error: {error}\n")
+        annotate.run(parser, args, argv, slurm_args, run_workflow=run_workflow,
+                     check_annotation_dependencies=check_annotation_dependencies,
+                     remove_run_manifest=remove_run_manifest, write_run_manifest=write_run_manifest)
+    else:
+        commands = {
+            "integrate": integrate.run,
+            "specialise": specialise.run,
+            "compare": compare.run,
+            "report": report.run,
+            "plot-genome": plot_genome.run,
+            "export": export.run,
+            "check": check.run,
+            "pathway": pathway.run,
+        }
+        commands[args.command](parser, args)
 
 
 if __name__ == "__main__":

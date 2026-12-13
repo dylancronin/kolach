@@ -1,4 +1,6 @@
-from kolach.analysis.integrate import SUMMARY_COLUMNS, integrate_annotations
+from kolach.analysis.integrate import SUMMARY_COLUMNS, _ko_list, integrate_annotations
+
+KO_DEFINITIONS = _ko_list(config.get("database_dir"))
 
 # Light step: runs in the controller job under --executor slurm.
 localrules: integrate_annotations
@@ -6,6 +8,7 @@ localrules: integrate_annotations
 rule integrate_annotations:
     input:
         fasta=PROTEIN_FASTA,
+        definitions=[str(KO_DEFINITIONS)] if KO_DEFINITIONS else [],
         kofam=[run_output("kofam_annotations.tsv")] if "kofam" in SELECTED_DBS else [],
         deepkoala=[run_output("deepkoala_annotations.tsv")] if "deepkoala" in SELECTED_DBS else [],
         eggnog=[run_output("eggnog_annotations.tsv")] if "eggnog" in SELECTED_DBS else [],

@@ -31,7 +31,8 @@ from kolach import package_version
 from kolach.run.genomes import GENE_ID_SEPARATOR
 from kolach.kegg.maps import MAPS_CACHE, hierarchy_kos, load_kegg_maps
 from kolach.run.layout import ANNOTATIONS, PER_GENOME_DIR, output_path, read_path
-from kolach.run.manifest import RUN_MANIFEST, sha256
+from kolach.run.manifest import RUN_MANIFEST
+from kolach.run.directory import RunDirectory, SPECIALISATION_METADATA as SPECIALISATION_METADATA
 from kolach.run.metadata import metadata_for_report
 from kolach.metabolism.evaluate import (
     DATA_DIR as RULES_DIR, evaluate_pathway, expression_tokens, load_rules, route_passes_thresholds, route_score,
@@ -60,7 +61,6 @@ DEFAULT_THRESHOLDS = {"reaction_threshold": 0.7, "ko_threshold": 0.6}
 PATHWAYS_TABLE = "kolach_metabolic_pathways.tsv"
 LABELS_TABLE = "kolach_specialisations.tsv"
 MARKERS_TABLE = "kolach_graftm_markers.tsv"
-SPECIALISATION_METADATA = "kolach_specialisation_metadata.json"
 # General function categories of the genome plot, by EMERGE pathway group (in
 # the plot's fixed colour order; groups not listed fall into "Other functions").
 # Eight at most: the plot's categorical palette has eight validated colours.
@@ -133,12 +133,12 @@ def _json_object(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
+def _specialisation_sources(run, specialisation):
     """Select metadata and marker sources whose specialisation belongs to this annotation."""
-    if specialisation is False:
+    if specialisation is False or (specialisation is None and not run.allows_specialisations()):
         return False, {}, []
-    root_metadata = read_path(input_dir, SPECIALISATION_METADATA)
-    inputs = manifest.get("inputs") or []
+    input_dir = run.root
+    inputs = run.manifest.get("inputs") or []
     names = {entry["genome"] for entry in inputs if isinstance(entry, dict) and entry.get("genome")}
     if not names:
         annotations_path = read_path(input_dir, ANNOTATIONS)
@@ -148,30 +148,16 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
                 names = {row["genome"] for row in rows if row.get("genome")}
     nested = sorted(path for path in (input_dir / PER_GENOME_DIR).glob("*")
                     if path.name in names and path.is_dir())
-    manifest_path = input_dir / RUN_MANIFEST
-    root = _json_object(root_metadata)
-    # A fresh standalone specialise can add current tables after annotate has completed.
-    after_annotate = bool(manifest and root and root_metadata.stat().st_mtime_ns > manifest_path.stat().st_mtime_ns)
-    dirs = nested if nested and (len(inputs) > 1 or not inputs) and not after_annotate and not root else [input_dir]
-    if (manifest.get("settings") or {}).get("add_specialisations") is False and specialisation is None:
-        if not after_annotate or not ((root.get("inputs") or {}).get("annotations") or {}).get("sha256"):
-            return False, {}, []
-    if dirs == nested:
-        outputs = manifest.get("outputs") or {}
-        path = read_path(input_dir, ANNOTATIONS)
-        expected = (outputs.get(path.relative_to(input_dir).as_posix()) or {}).get("sha256")
-        if expected and (not path.is_file() or sha256(path) != expected):
-            return False, {}, []
+    root = run.metadata
+    dirs = nested if nested and (len(inputs) > 1 or not inputs) and not root else [input_dir]
 
     metadata, markers = {}, []
     for directory in dirs:
-        record = root if directory == input_dir else _json_object(read_path(directory, SPECIALISATION_METADATA))
-        expected = ((record.get("inputs") or {}).get("annotations") or {}).get("sha256")
-        annotations = read_path(directory, ANNOTATIONS)
-        if expected and (not annotations.is_file() or sha256(annotations) != expected):
+        source = run if directory == input_dir else RunDirectory(directory)
+        if not source.matches_annotations():
             return False, {}, []
         if not metadata:
-            metadata = record
+            metadata = source.metadata
         combined_markers = read_path(input_dir, MARKERS_TABLE)
         if directory == input_dir and combined_markers.is_file():
             markers.append((combined_markers, ""))
@@ -181,6 +167,9 @@ def _specialisation_sources(input_dir, manifest, specialisation, gene_ids):
         else:
             prefix = "" if directory == input_dir else directory.name + GENE_ID_SEPARATOR
             markers.append((read_path(directory, MARKERS_TABLE), prefix))
+    if specialisation is None:
+        markers = [(path, prefix) for path, prefix in markers
+                   if path.is_file() and not run.artifact_problem(path)]
     return True, metadata, markers
 
 
@@ -361,7 +350,7 @@ def _pathway_score(rule, features, thresholds) -> dict:
 
 
 def emerge_pathway_data(input_dir: Path, use: bool, metadata: dict, genome_names: list, accepted: dict,
-                        thresholds: dict, gene_genome: dict, marker_sources) -> dict:
+                        thresholds: dict, gene_genome: dict, marker_sources, *, use_labels=True) -> dict:
     """Rules, per-genome calls, genome labels and GraftM marker rows of the EMERGE pathways.
 
     With the run's `kolach_metabolic_pathways.tsv`, the features each row
@@ -444,7 +433,7 @@ def emerge_pathway_data(input_dir: Path, use: bool, metadata: dict, genome_names
 
     labels = {}
     labels_path = read_path(input_dir, LABELS_TABLE)
-    if use and table and labels_path.is_file():
+    if use and table and use_labels and labels_path.is_file():
         for row in _rows(labels_path):
             if row.get("genome") in selected:
                 labels[row["genome"]] = {name: row.get(name) or "" for name in LABEL_FIELDS}
@@ -575,6 +564,8 @@ def compare_data(compare_dir) -> dict | None:
     tables = {}
     found_any = False
     for feature_type in COMPARE_FEATURES:
+        if isinstance(meta.get("features"), dict) and feature_type not in meta["features"]:
+            continue
         path = directory / f"kolach_compare_{feature_type}_enrichment.tsv"
         if not path.is_file():
             continue
@@ -749,10 +740,23 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
                                            "consensus_level", "evidence", "kofam_ko", "deepkoala_ko", "eggnog_ko",
                                            *CAZY_FIELDS])
     modules_path = read_path(input_dir, "kolach_kegg_modules.tsv")
-    manifest = _json_object(input_dir / RUN_MANIFEST)
+    run = RunDirectory(input_dir)
+    manifest = run.manifest
     gene_ids = [row["gene_id"] for row in annotations]
-    use, spec_metadata, marker_sources = _specialisation_sources(input_dir, manifest, specialisation, gene_ids)
-    modules_rows = _rows(modules_path) if use and modules_path.is_file() else []
+    try:
+        use, spec_metadata, marker_sources = _specialisation_sources(run, specialisation)
+    except (OSError, ValueError):
+        if specialisation is not None:
+            raise
+        # Optional metadata from an interrupted run cannot establish provenance.
+        use, spec_metadata, marker_sources = False, {}, []
+
+    def current(path):
+        # Explicit workflow inputs are produced by this DAG. Standalone reports
+        # must also check each optional table against the completed run.
+        return use and path.is_file() and (specialisation is True or not run.artifact_problem(path))
+
+    modules_rows = _rows(modules_path) if current(modules_path) else []
     genome_of = gene_genomes(input_dir, gene_ids, modules_rows, spec_metadata, genome_id, manifest=manifest)
     if use and not _specialisation_groups_match(input_dir, genome_of, spec_metadata, marker_sources):
         use, spec_metadata, modules_rows, marker_sources = False, {}, [], []
@@ -792,8 +796,10 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
         alternative[name] -= accepted[name]
 
     thresholds = {key: float(spec_metadata.get(key, value)) for key, value in DEFAULT_THRESHOLDS.items()}
-    pathways = emerge_pathway_data(input_dir, use, spec_metadata, genome_names, accepted, thresholds,
-                                   {gene: genome_of[gene] for gene in gene_rows}, marker_sources)
+    pathways = emerge_pathway_data(input_dir, current(run.path(PATHWAYS_TABLE)), spec_metadata,
+                                   genome_names, accepted, thresholds,
+                                   {gene: genome_of[gene] for gene in gene_rows}, marker_sources,
+                                   use_labels=current(run.path(LABELS_TABLE)))
     rule_kos = {ko[:6] for rule in pathways["rules"].values()
                 for text in [*rule["rx"].values(), rule["sig"]] for ko in re.findall(r"K\d{5,6}", text)}
     map_kos |= rule_kos
@@ -910,7 +916,7 @@ def collect_report_data(input_dir, maps_cache, *, hierarchy_json=None, modules_c
     used_kos |= rule_kos
 
     # Genes the genome plot can mark: EMERGE pathway features, GraftM markers and CAZymes.
-    cazy = cazy_data(input_dir, use, annotations, genome_of, genome_names)
+    cazy = cazy_data(input_dir, current(run.path(CAZY_TABLE)), annotations, genome_of, genome_names)
     plotted = {gene for gene, (_, calls, _) in gene_rows.items() if set(calls) & rule_kos}
     plotted |= {row[0] for row in pathways["gm"]} | {row[0] for row in (cazy or {}).get("genes", [])}
     kos = {ko: [info["symbol"], info["name"], info["ec"]] for ko, info in sorted(ko_info.items())

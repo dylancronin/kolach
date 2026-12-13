@@ -13,7 +13,6 @@ database inputs changed (the DeepKOALA rule takes the resolved release's
 manifest as an input), so they are the databases the outputs came from.
 """
 from datetime import datetime, timezone
-import glob
 import hashlib
 from importlib import metadata
 import json
@@ -26,6 +25,7 @@ import subprocess
 import tempfile
 
 from kolach import package_version
+from kolach.databases.discovery import inspect_eggnog
 from kolach.utils.download import set_default_permissions
 from kolach.utils.exec import run_command
 from kolach.run.genomes import GENE_TABLES, GENOME_TABLES, MARKERS_TABLE
@@ -138,8 +138,8 @@ def database_records(config: dict) -> dict:
         eggnog = root / "eggnog"
         mode = config.get("eggnog_mode", "diamond")
         if mode == "mmseqs":
-            search = {Path(name).name: file_record(name, hash_contents=False)
-                      for name in sorted(glob.glob(str(eggnog / "eggnog.db.mmseqs*"))) if Path(name).is_file()}
+            search = {path.name: file_record(path, hash_contents=False)
+                      for path in inspect_eggnog(eggnog).search_files(mode)}
         else:
             search = {"eggnog_proteins.dmnd": _optional_file(eggnog / "eggnog_proteins.dmnd", hash_contents=False)}
         records["eggnog"] = {

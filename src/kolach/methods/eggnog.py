@@ -11,32 +11,18 @@ import shutil
 import sysconfig
 import tempfile
 
+from kolach.databases.discovery import (  # noqa: F401 (public database helpers)
+    ANNOTATION_DATABASE_FILES, DIAMOND_DATABASE, MMSEQS_DIRECTORY, database_file_present, mmseqs_database,
+)
 from kolach.utils.logging import get_logger
 from kolach.utils.exec import run_command
 
 logger = get_logger(__name__)
 
 REFERENCE = "https://github.com/eggnogdb/eggnog-mapper"
-ANNOTATION_DATABASE_FILES = ("eggnog.db", "eggnog.taxa.db")
-DIAMOND_DATABASE = "eggnog_proteins.dmnd"
 MMSEQS_COMPLETE = ".mmseqs_download_complete"
-MMSEQS_DIRECTORY = "mmseqs"
 MMSEQS_STAGE_PREFIX = ".mmseqs-download-"
 MMSEQS_LOCK = ".mmseqs-download.lock"
-
-
-def database_file_present(path: Path) -> bool:
-    return path.is_file() and path.stat().st_size > 0
-
-
-def mmseqs_database(directory: Path) -> Path | None:
-    """Find the upstream MMseqs database or the older flat Kolach path."""
-    for name in (f"{MMSEQS_DIRECTORY}/mmseqs.db", "eggnog.db.mmseqs"):
-        prefix = directory / name
-        suffixes = ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype")
-        if all(database_file_present(Path(f"{prefix}{suffix}")) for suffix in suffixes):
-            return prefix
-    return None
 
 
 def _package_data_dir():

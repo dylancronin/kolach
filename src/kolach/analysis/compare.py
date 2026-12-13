@@ -28,7 +28,7 @@ from scipy.stats import chi2
 from kolach import package_version
 from kolach.metabolism.modules import MODULE_ID
 from kolach.metabolism.specialise import parse_bool, parse_kos
-from kolach.run.layout import ANNOTATIONS, read_path
+from kolach.run.directory import RunDirectory
 from kolach.run.metadata import load_genome_metadata
 from kolach.utils.logging import get_logger
 from kolach.utils.tables import (
@@ -675,23 +675,18 @@ def resolve_compare_inputs(*, annotation_dir=None, annotation_table=None, featur
         directory = Path(annotation_dir).expanduser()
         if not directory.is_dir():
             raise FileNotFoundError(f"--annotation-dir not found or not a directory: {directory}")
+        run = RunDirectory(directory, Path(annotation_table) if annotation_table is not None else None)
         if annotation_table is None:
-            candidate = read_path(directory, ANNOTATIONS)
+            candidate = run.annotations
             if not candidate.is_file():
                 raise FileNotFoundError(f"{candidate} not found in --annotation-dir {directory}")
             annotation_table = candidate
         if metabolic_pathways is None and "specialisation" in features:
-            candidate = read_path(directory, "kolach_metabolic_pathways.tsv")
-            if candidate.is_file():
-                metabolic_pathways = candidate
+            metabolic_pathways = run.discover("kolach_metabolic_pathways.tsv")
         if modules_table is None and "module" in features:
-            candidate = read_path(directory, "kolach_kegg_modules.tsv")
-            if candidate.is_file():
-                modules_table = candidate
+            modules_table = run.discover("kolach_kegg_modules.tsv")
         if cazy_substrates_table is None and "cazy-substrate" in features:
-            candidate = read_path(directory, "kolach_cazy_substrates.tsv")
-            if candidate.is_file():
-                cazy_substrates_table = candidate
+            cazy_substrates_table = run.discover("kolach_cazy_substrates.tsv")
     return annotation_table, metabolic_pathways, modules_table, cazy_substrates_table
 
 

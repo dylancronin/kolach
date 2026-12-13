@@ -71,6 +71,18 @@ def _write_anvio_map(path: Path, genes: list[str]) -> Path:
 
 
 class TestExportSingleGenome(unittest.TestCase):
+    def test_protein_run_ignores_previous_predictions_and_allows_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "run"
+            _, faa, gff, _ = _write_single_run(root)
+            (root / "kolach_run.json").write_text('{"input_type": "protein"}')
+            for fmt, kwargs in (("fasta", {"protein_fasta": [faa]}), ("gff3", {"gff": [gff]})):
+                out = root / fmt
+                with self.assertRaisesRegex(FileNotFoundError, "protein-input"):
+                    export_annotations(out, annotation_dir=root, formats=[fmt])
+                result = export_annotations(out, annotation_dir=root, formats=[fmt], **kwargs)
+                self.assertTrue(result[fmt][0].is_file())
+
     def test_kegg_mapper_default_and_alternatives(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "run"

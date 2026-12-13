@@ -2,17 +2,12 @@ import argparse
 from pathlib import Path
 from kolach.methods.eggnog import annotate as annotate_eggnog
 
+from kolach.databases.discovery import inspect_eggnog
+
+
 def get_eggnog_db_input(wildcards):
-    dl_marker = Path(EGGNOG_DIR) / ".download_complete"
-    if dl_marker.exists():
-        return str(dl_marker)
-    dmnd = Path(EGGNOG_DIR) / "eggnog_proteins.dmnd"
-    if dmnd.exists():
-        return str(dmnd)
-    db = Path(EGGNOG_DIR) / "eggnog.db"
-    if db.exists():
-        return str(db)
-    return str(dl_marker)
+    return inspect_eggnog(Path(EGGNOG_DIR)).inputs(config.get("eggnog_mode", "diamond"))
+
 
 rule annotate_eggnog:
     input:
