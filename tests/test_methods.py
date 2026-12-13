@@ -245,7 +245,7 @@ class TestEggnog(unittest.TestCase):
             (tmp / "db" / "eggnog" / "eggnog.db").write_text("")
             calls = []
 
-            def fake_run(cmd, env):
+            def fake_run(cmd, env, check=True):
                 calls.append(cmd)
                 out_dir = Path(cmd[cmd.index("--output_dir") + 1])
                 (out_dir / "eggnog_res.emapper.annotations").write_text(
@@ -258,7 +258,7 @@ class TestEggnog(unittest.TestCase):
                 eggnog_dmnd_block_size="2.5", eggnog_dmnd_index_chunks=4,
             )
             with mock.patch("shutil.which", return_value="/bin/emapper.py"), \
-                    mock.patch("subprocess.run", fake_run), \
+                    mock.patch.object(eggnog, "run_command", fake_run), \
                     mock.patch.object(eggnog, "ensure_package_data_dir"):
                 eggnog.annotate(args, tmp / "out.tsv")
             cmd = calls[0]

@@ -29,6 +29,7 @@ import tempfile
 import polars as pl
 
 from kolach.utils.download import download_atomic
+from kolach.utils.exec import run_command
 from kolach.utils.tables import (
     check_shape, open_text, parse_table, read_table, scan_table, unique_values, write_records,
 )
@@ -349,10 +350,10 @@ def _place_all(gated, sequences, package_dir, table, workdir, threads):
         out_dir = workdir / package
         log = workdir / f"{package}.log"
         with open(log, "w") as handle:
-            subprocess.run(["graftM", "graft", "--forward", str(query),
-                            "--graftm_package", str(package_dir / f"{package}.gpkg"),
-                            "--output_directory", str(out_dir), "--threads", str(threads), "--force"],
-                           stdout=handle, stderr=subprocess.STDOUT, check=True)
+            run_command(["graftM", "graft", "--forward", str(query),
+                         "--graftm_package", str(package_dir / f"{package}.gpkg"),
+                         "--output_directory", str(out_dir), "--threads", str(threads), "--force"],
+                        stdout=handle, stderr=subprocess.STDOUT, check=True)
         placed = read_placements(out_dir / package / f"{package}_read_tax.tsv")
         unknown = set(placed) - set(ids)
         if unknown:

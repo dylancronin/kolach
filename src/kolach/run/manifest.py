@@ -27,6 +27,7 @@ import tempfile
 
 from kolach import package_version
 from kolach.utils.download import set_default_permissions
+from kolach.utils.exec import run_command
 from kolach.run.genomes import GENE_TABLES, GENOME_TABLES, MARKERS_TABLE
 from kolach.run.layout import GENOME_SUMMARY, output_path
 
@@ -191,7 +192,7 @@ def _executable_version(command, pattern=None):
     if not shutil.which(command[0]):
         return None
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        result = run_command(command, check=False, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
     # prodigal prints its version to stderr.

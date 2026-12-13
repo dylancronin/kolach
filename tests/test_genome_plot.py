@@ -222,9 +222,9 @@ class TestPlotGenomeCli(unittest.TestCase):
         self.assertIn("no gene positions", stderr.getvalue())
         gff = self.dir / "genes.gff"
         gff.write_text(PRODIGAL_GFF)
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
             cli.main(["plot-genome", "-a", str(self.run), "-i", "mag", "-F", str(gff)])
-        self.assertIn("Wrote genome plot", stdout.getvalue())
+        self.assertIn("Wrote genome plot", stderr.getvalue())
         data = read_payload(self.run / "visualizations" / report.GENOME_PLOT_FILE)
         self.assertEqual(data["meta"]["mode"], "plot")
         self.assertEqual((data["maps"], data["modules"]), ([], {}))

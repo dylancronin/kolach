@@ -4,6 +4,9 @@ import re
 from kolach.run.genomes import genome_name
 from kolach.run.layout import GENOME_SUMMARY, output_path
 from kolach.run.summary import write_genome_summary
+from kolach.utils.logging import configure_logging
+
+configure_logging(quiet=config.get("kolach_quiet", False), debug=config.get("kolach_debug", False))
 
 DB_DIR = Path(config["database_dir"]).expanduser().resolve()
 OUTDIR = str(Path(config["output_dir"]).expanduser().resolve())

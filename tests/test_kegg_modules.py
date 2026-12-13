@@ -272,14 +272,28 @@ class TestSpecialiseCommand(unittest.TestCase):
                 target.write_text("gene_id\n")
             meta = output_path(source, "kolach_specialisation_metadata.json")
             meta.parent.mkdir(parents=True, exist_ok=True)
+            cache = Path(directory) / "cache.json"
+            cache.write_text("{}")
             meta.write_text(json.dumps({
-                "genome_id": "g", "kegg_modules": {"path": "cache.json", "include_signature": True,
+                "genome_id": "g", "kegg_modules": {"path": str(cache), "include_signature": True,
                                                     "write_matrices": True}}))
-            with patch("kolach.metabolism.specialise.specialise",
+            env_db = str(Path(directory) / "env-db")
+            with patch.dict("os.environ", {"KOLACH_DB": env_db}), \
+                    patch("kolach.metabolism.specialise.specialise",
                        return_value={"specialisations": "out"}) as run:
-                cli.main(["specialise", "-a", str(source), "-o", str(Path(directory) / "out")])
-        self.assertTrue(run.call_args.kwargs["include_signature"])
-        self.assertTrue(run.call_args.kwargs["write_matrices"])
+                args = ["specialise", "-a", str(source), "-o", str(Path(directory) / "out")]
+                cli.main(args)
+                self.assertIsNone(run.call_args.kwargs["database_dir"])
+                self.assertTrue(run.call_args.kwargs["include_signature"])
+                self.assertTrue(run.call_args.kwargs["write_matrices"])
+
+                cli.main([*args, "-D", "explicit-db"])
+                self.assertEqual(run.call_args.kwargs["database_dir"], "explicit-db")
+
+                # A recorded cache that no longer exists falls back to $KOLACH_DB.
+                cache.unlink()
+                cli.main(args)
+                self.assertEqual(run.call_args.kwargs["database_dir"], env_db)
 
 
 class TestKeggDownload(unittest.TestCase):

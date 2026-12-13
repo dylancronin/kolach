@@ -22,7 +22,10 @@ import time
 from urllib.error import HTTPError
 import xml.etree.ElementTree as ET
 
+from kolach.utils.logging import get_logger
 from kolach.utils.download import set_default_permissions
+
+logger = get_logger(__name__)
 
 MAPS_CACHE = "kegg_maps.json"
 # 2: KGML relations and KEGG module diagram data.
@@ -415,7 +418,7 @@ def download_kegg_maps(database_dir, force_download=False, verbose=True, kgml_di
         source = f"kgml_dir:{Path(kgml_dir).resolve()}"
     else:
         if verbose:
-            print(f"[kolach] Downloading {len(map_ids):,} KEGG map KGML files to {path}...")
+            logger.info(f"Downloading {len(map_ids):,} KEGG map KGML files to {path}...")
         texts, missing = {}, []
         for map_id in map_ids:
             time.sleep(KEGG_RATE_LIMIT_SECONDS)
@@ -450,5 +453,5 @@ def download_kegg_maps(database_dir, force_download=False, verbose=True, kgml_di
                              module_diagrams=module_diagrams)
     write_maps_cache(cache, path)
     if verbose:
-        print(f"[kolach] Cached {len(texts):,} KEGG maps ({len(missing):,} without KO KGML).")
+        logger.info(f"Cached {len(texts):,} KEGG maps ({len(missing):,} without KO KGML).")
     return path

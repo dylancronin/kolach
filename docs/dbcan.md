@@ -37,7 +37,7 @@ alone do not establish substrate usage.
 
 ## Usage
 
-Create or update the `kolach` environment using the [installation instructions](../README.md#installation).
+Create or update the `kolach` environment using the [installation instructions](installation.md).
 Both `environment.yaml` and Kolach's package requirements pin dbCAN to 5.2.9,
 so installing Kolach also installs the `run_dbcan` executable and its Python
 dependencies in the same environment. HMMER and DIAMOND are supplied by the conda
@@ -163,6 +163,6 @@ The dbCAN tests need no database downloads. The optional Snakemake test runs
 the real DAG with deterministic executable stand-ins and checks reruns and
 pathway enrichment. Live reference validation is documented under
 `tests/dbcan_validation/` and invokes DRAM2's unmodified dbCAN Nextflow process.
-The [completed comparison](../tests/dbcan_validation/RESULTS.md) matched all
+The [completed comparison](https://github.com/dylancronin/kolach/blob/main/tests/dbcan_validation/RESULTS.md) matched all
 360 native records and upstream recommendations on the 3,096-protein test input,
 while preserving 18 summary values dropped by DRAM2's combiner.

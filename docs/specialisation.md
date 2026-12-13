@@ -455,7 +455,7 @@ Other options: `genome_column=` for a table with a genome column,
 
 ## Corrections and validation
 
-[CHANGELOG.md](../CHANGELOG.md) records the classifier corrections (comma,
+[CHANGELOG.md](https://github.com/dylancronin/kolach/blob/main/CHANGELOG.md) records the classifier corrections (comma,
 methylotrophic naming, methanotrophy exclusion, `ko_fdh` name, signature node
 collisions, explicit Boolean parsing) and the GraftM corrections above. No
 pathway thresholds or guild priorities changed; the KO-coverage denominator

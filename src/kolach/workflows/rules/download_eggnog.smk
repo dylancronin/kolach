@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
-import subprocess
 from kolach.methods.eggnog import download_mmseqs_database, ensure_package_data_dir
+from kolach.utils.exec import run_command
 
 rule download_eggnog:
     output:
@@ -13,7 +13,7 @@ rule download_eggnog:
         ensure_package_data_dir()
         Path(params.data_dir).mkdir(parents=True, exist_ok=True)
         os.environ["EGGNOG_DATA_DIR"] = params.data_dir
-        subprocess.run(
+        run_command(
             [
                 "download_eggnog_data.py",
                 "-y",

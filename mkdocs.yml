@@ -1,0 +1,54 @@
+site_name: kolach
+site_description: Genome annotation targeting KEGG Orthologies (KOs)
+repo_url: https://github.com/dylancronin/kolach
+repo_name: dylancronin/kolach
+docs_dir: docs
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: teal
+      accent: amber
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: teal
+      accent: amber
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - tables
+  - fenced_code
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - Usage: usage.md
+  - CLI Reference: cli-reference.md
+  - Consensus & Integration: consensus.md
+  - Output Schemas: schemas.md
+  - Metabolic Specialisation: specialisation.md
+  - dbCAN: dbcan.md
+  - KEGG Module Verification: kegg-module-verification.md

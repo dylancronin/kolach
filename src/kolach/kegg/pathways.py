@@ -7,9 +7,12 @@ from urllib.request import Request
 import polars as pl
 
 from kolach import package_version
+from kolach.utils.logging import get_logger
 from kolach.utils.download import download_atomic
 from kolach.utils.tables import lookup, read_table, write_text_table
 from kolach.analysis.integrate import KO_REGEX as KO_TOKEN_REGEX
+
+logger = get_logger(__name__)
 
 
 KEGG_HIERARCHY_URL = (
@@ -56,7 +59,7 @@ def download_kegg_hierarchy(
         return dest_path
 
     if verbose:
-        print(f"[kolach] Downloading KEGG Orthology hierarchy (ko00001.json) to {dest_path}...")
+        logger.info(f"Downloading KEGG Orthology hierarchy (ko00001.json) to {dest_path}...")
 
     def validate(path: Path) -> None:
         if not is_valid_hierarchy_json(path):
@@ -72,7 +75,7 @@ def download_kegg_hierarchy(
             f"Failed to download KEGG hierarchy from {KEGG_HIERARCHY_URL}: {e}"
         ) from e
     if verbose:
-        print(f"[kolach] Downloaded ko00001.json ({dest_path.stat().st_size / 1024 / 1024:.1f} MB).")
+        logger.info(f"Downloaded ko00001.json ({dest_path.stat().st_size / 1024 / 1024:.1f} MB).")
 
     return dest_path
 
@@ -179,10 +182,10 @@ def annotate_pathways(
         json_path = download_kegg_hierarchy(db_path, verbose=verbose)
 
     if verbose:
-        print(f"[kolach] Parsing KEGG Orthology hierarchy from {json_path}...")
+        logger.info(f"Parsing KEGG Orthology hierarchy from {json_path}...")
     kegg_map = _collect_kegg_hierarchy(json_path)
     if verbose:
-        print(f"[kolach] Loaded {len(kegg_map):,} KO hierarchy mappings.")
+        logger.info(f"Loaded {len(kegg_map):,} KO hierarchy mappings.")
 
     # read_table preserves every cell as literal text (e.g. "NA", "None", "").
     df = read_table(in_path)
@@ -192,7 +195,7 @@ def annotate_pathways(
         )
 
     if verbose:
-        print(f"[kolach] Annotating '{ko_col}' across {df.height:,} genes in {in_path.name}...")
+        logger.info(f"Annotating '{ko_col}' across {df.height:,} genes in {in_path.name}...")
 
     # Function to lookup a single or multi-KO string
     def lookup_kos(val: Optional[str]) -> tuple[str, str, str]:
@@ -260,9 +263,7 @@ def annotate_pathways(
 
     if verbose:
         annotated_count = int((df["kegg_brite_category"] != "-").sum())
-        print(
-            f"[kolach] Successfully annotated {annotated_count:,}/{df.height:,} genes with KEGG BRITE hierarchies.\n"
-            f"[kolach] Wrote {out_path} ({out_path.stat().st_size / 1024 / 1024:.2f} MB)."
-        )
+        logger.info(f"Successfully annotated {annotated_count:,}/{df.height:,} genes with KEGG BRITE hierarchies.")
+        logger.info(f"Wrote {out_path} ({out_path.stat().st_size / 1024 / 1024:.2f} MB).")
 
     return df

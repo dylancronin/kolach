@@ -240,11 +240,12 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
         env = {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}
         marker = str(eggnog_dir / ".mmseqs_download_complete")
         failed = self._run_download_smk(
-            {"database_dir": str(db), "databases": ["eggnog"], "eggnog_mmseqs": True},
+            {"database_dir": str(db), "databases": ["eggnog"], "eggnog_mmseqs": True, "kolach_debug": True},
             dry_run=False, extra_env=env, targets=[marker],
         )
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("MMseqs2 database was not found", failed.stdout + failed.stderr)
+        self.assertIn("DEBUG kolach.utils.exec: Running command: download_eggnog_data.py", failed.stderr)
         self.assertFalse((eggnog_dir / ".mmseqs_download_complete").exists())
         self.assertEqual(partial_db.read_bytes(), b"partial")
         recorded_args = json.loads(args_log.read_text(encoding="utf-8"))
@@ -278,6 +279,7 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
             dry_run=False, extra_env=env, targets=[marker],
         )
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertNotIn("DEBUG kolach.utils.exec", ok.stderr)
         self.assertTrue((eggnog_dir / ".mmseqs_download_complete").is_file())
         self.assertEqual(partial_db.read_bytes(), b"ok")
         self.assertEqual((eggnog_dir / "eggnog.db").read_bytes(), b"annotation database")
@@ -302,7 +304,7 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
                 (mmseqs_dir / f"mmseqs.db{suffix}").write_bytes(b"ok")
 
         stderr = io.StringIO()
-        with mock.patch.object(eggnog.subprocess, "run", side_effect=fake_download), \
+        with mock.patch.object(eggnog, "run_command", side_effect=fake_download), \
                 mock.patch.object(eggnog, "ensure_package_data_dir"), mock.patch("sys.stderr", stderr):
             try:
                 eggnog.download_mmseqs_database(eggnog_dir)

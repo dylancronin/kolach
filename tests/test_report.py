@@ -630,9 +630,12 @@ class TestReportCli(FixtureMixin, unittest.TestCase):
         write_tsv(output_path(self.run_dir, "kolach_annotations.tsv"), ANNOTATION_HEADER,
                   [["g1", "K00844", "-", "-", "unanimous", "kofam"]])
         out = self.dir / "viewer.html"
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
             cli.main(["report", "-a", str(self.run_dir), "-D", str(self.db), "-o", str(out), "-i", "mag1"])
-        self.assertIn("Wrote pathway viewer", stdout.getvalue())
+        self.assertIn("Wrote pathway viewer", stderr.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            cli.main(["-q", "report", "-a", str(self.run_dir), "-D", str(self.db), "-o", str(out), "-i", "mag1"])
+        self.assertNotIn("Wrote pathway viewer", stderr.getvalue())
         self.assertIn('"genomes":["mag1"]', out.read_text())
         with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as raised:
             cli.main(["report", "-a", str(self.run_dir), "-D", str(self.dir / "nowhere")])

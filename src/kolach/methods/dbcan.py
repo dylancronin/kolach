@@ -16,6 +16,7 @@ import tempfile
 import polars as pl
 
 from kolach.utils.download import download_atomic
+from kolach.utils.exec import run_command
 from kolach.utils.tables import (
     lookup, open_text, parse_distinct, parse_table, raise_first_problem, scan_table, write_records,
 )
@@ -67,8 +68,8 @@ def sha256(path):
 
 def _run(command, log):
     with open(log, "w") as handle:
-        subprocess.run([str(x) for x in command], stdout=handle,
-                       stderr=subprocess.STDOUT, check=True)
+        run_command([str(x) for x in command], stdout=handle,
+                    stderr=subprocess.STDOUT, check=True)
     # Some upstream stages catch errors and still return exit status zero.
     if re.search(r"(?:^|\s)(?:ERROR|CRITICAL)(?::|\s)", Path(log).read_text(), re.M):
         raise RuntimeError(f"dbCAN reported an error; see {log}")
@@ -85,8 +86,8 @@ def check_dependencies():
 
 
 def tool_version():
-    result = subprocess.run(["run_dbcan", "version"], check=True,
-                            capture_output=True, text=True)
+    result = run_command(["run_dbcan", "version"], check=True,
+                         capture_output=True, text=True)
     if result.stdout.strip() != f"dbCAN version: {VERSION}":
         raise RuntimeError(f"Expected dbCAN {VERSION}, got {result.stdout.strip()!r}")
     return VERSION
@@ -122,10 +123,10 @@ def validate_database(directory):
         if not path.is_file() or not path.stat().st_size:
             raise FileNotFoundError(f"Missing or empty dbCAN database asset: {path}")
     for name in ("dbCAN.hmm", "dbCAN-sub.hmm"):
-        subprocess.run(["hmmstat", str(directory / name)], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    subprocess.run(["diamond", "dbinfo", "--db", str(directory / "CAZy.dmnd")],
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        run_command(["hmmstat", str(directory / name)], check=True,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    run_command(["diamond", "dbinfo", "--db", str(directory / "CAZy.dmnd")],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     with open(directory / "fam-substrate-mapping.tsv") as handle:
         header = [column.strip() for column in handle.readline().rstrip().split("\t")]
         first = handle.readline().rstrip().split("\t")
@@ -433,8 +434,8 @@ def annotate(args, output):
         return
     metadata = {
         "tool_version": version, "command": command, "threads": threads,
-        "diamond_version": subprocess.run(["diamond", "version"], check=True,
-                                          capture_output=True, text=True).stdout.strip(),
+        "diamond_version": run_command(["diamond", "version"], check=True,
+                                       capture_output=True, text=True).stdout.strip(),
         "policy": "all upstream passing hits; recommendations retained separately; no KO voting",
         "thresholds": {"diamond_evalue": 1e-102, "hmm_evalue": 1e-15,
                        "subfamily_evalue": 1e-15, "hmm_coverage": 0.35, "subfamily_coverage": 0.35},

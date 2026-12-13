@@ -192,7 +192,7 @@ class TestDbcan(unittest.TestCase):
 
         with patch.object(dbcan, "validate_database"), patch.object(dbcan, "tool_version", return_value="5.2.9"), \
                 patch.object(dbcan, "sha256", return_value="checksum"), patch.object(dbcan, "_run", side_effect=recording_run), \
-                patch.object(dbcan.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "diamond 2.2.6\n")):
+                patch.object(dbcan, "run_command", return_value=subprocess.CompletedProcess([], 0, "diamond 2.2.6\n")):
             dbcan.annotate(argparse.Namespace(protein_fasta=self.fasta, database_dir=self.root, threads="4", dbcan_keep_raw=True), output)
             note = output.parent / "dbcan" / "user-notes.txt"
             note.write_text("preserve me")
@@ -398,7 +398,7 @@ class TestDbcan(unittest.TestCase):
             dbcan._run([sys.executable, "-c", "raise SystemExit(1)"], self.root / "failed.log")
         with self.assertRaises(RuntimeError):
             dbcan._run([sys.executable, "-c", "print('ERROR: caught upstream error')"], self.root / "caught.log")
-        with patch.object(dbcan.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "dbCAN version: 4.0\n")):
+        with patch.object(dbcan, "run_command", return_value=subprocess.CompletedProcess([], 0, "dbCAN version: 4.0\n")):
             with self.assertRaises(RuntimeError):
                 dbcan.tool_version()
 
@@ -434,7 +434,7 @@ class TestDbcan(unittest.TestCase):
         args = argparse.Namespace(protein_fasta=self.fasta, database_dir=self.root, threads=1, dbcan_keep_raw=True)
         with patch.object(dbcan, "validate_database"), patch.object(dbcan, "tool_version", return_value=dbcan.VERSION), \
                 patch.object(dbcan, "sha256", return_value="checksum"), patch.object(dbcan, "_run", side_effect=fake_run), \
-                patch.object(dbcan.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "diamond 2.2.6\n")):
+                patch.object(dbcan, "run_command", return_value=subprocess.CompletedProcess([], 0, "diamond 2.2.6\n")):
             dbcan.annotate(args, output)
             note = output.parent / "dbcan" / "user-notes.txt"
             note.write_text("preserve me")
@@ -550,12 +550,13 @@ else:
         env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
                "DBCAN_FIXTURE": str(self.native), "PYTHONPATH": str(root / "src"),
                "XDG_CACHE_HOME": str(self.root / "cache")}
-        cmd = [sys.executable, "-m", "kolach.cli", "annotate", "--databases", "dbcan",
+        cmd = [sys.executable, "-m", "kolach.cli", "--debug", "annotate", "--databases", "dbcan",
                "--protein-fasta", str(self.fasta), "--database-dir", str(database),
                "--output-dir", str(out), "--add-pathways"]
         # cli.py is an executable module; Snakemake uses the same isolated cwd.
         result = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("DEBUG kolach.utils.exec: Running command: run_dbcan CAZyme_annotation", result.stderr)
         summary = out / "annotations/kolach_annotations.tsv"
         evidence = out / "annotations/kolach_evidence.tsv"
         self.assertTrue(summary.exists())
