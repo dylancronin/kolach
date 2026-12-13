@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from kolach.databases.discovery import inspect_eggnog
 from kolach.methods.eggnog import download_mmseqs_database, ensure_package_data_dir
 from kolach.utils.exec import run_command
 
@@ -22,6 +23,7 @@ rule download_eggnog:
             ],
             check=True,
         )
+        inspect_eggnog(Path(params.data_dir)).inputs("diamond")
         Path(output[0]).touch()
 
 

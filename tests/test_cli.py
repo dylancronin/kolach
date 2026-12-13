@@ -122,6 +122,7 @@ class TestWorkflowConfig(unittest.TestCase):
         self.assertIs(config["skip_bitscore_heuristic"], False)
         self.assertEqual(config["deepkoala_release"], "202608")
         self.assertEqual(config["eggnog_dmnd_block_size"], 2.5)
+        self.assertEqual(list(config)[-2:], ["protein_fasta", "eggnog_dmnd_block_size"])
         self.assertNotIn("eggnog_sensmode", config)
         self.assertNotIn("eggnog_temp_dir", config)
         self.assertEqual(json.loads(json.dumps(config)), config)
@@ -383,7 +384,8 @@ class TestDatabaseDetection(unittest.TestCase):
 
         files = {
             "kofam": ["kofam/profiles.hmm", "kofam/ko_list"],
-            "eggnog": ["eggnog/.download_complete"],
+            "eggnog": ["eggnog/.download_complete", "eggnog/eggnog.db", "eggnog/eggnog.taxa.db",
+                       "eggnog/eggnog_proteins.dmnd"],
             "deepkoala": ["deepkoala/202608/manifest.json"],
             "dbcan": [f"dbcan/{name}" for name in ASSETS],
             "graftm": ["graftm/.download_complete"],
@@ -392,7 +394,7 @@ class TestDatabaseDetection(unittest.TestCase):
             for rel in files[name]:
                 path = Path(root) / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.touch()
+                path.write_bytes(b"fixture")
 
     def test_downloaded_databases_finds_complete_downloads_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -426,6 +428,19 @@ class TestDatabaseDetection(unittest.TestCase):
             for suffix in ("", ".index", ".dbtype", "_h", "_h.index", "_h.dbtype"):
                 (Path(tmp) / "eggnog" / f"eggnog.db.mmseqs{suffix}").write_text("fixture")
             self.assertEqual(cli.downloaded_databases(tmp, "202608", eggnog_mode="mmseqs"), ["eggnog", "deepkoala"])
+
+    def test_validate_and_run_share_one_sheet_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fasta = Path(tmp) / "sample.faa"
+            fasta.write_text(">g1\nMK\n")
+            sheet = Path(tmp) / "sheet.tsv"
+            sheet.write_text("genome\tprotein_fasta\nfrom_sheet\tsample.faa\n")
+            with mock.patch("kolach.run.config.load_genome_sheet", wraps=cli.load_genome_sheet) as read, \
+                    mock.patch.object(cli, "check_annotation_dependencies"), \
+                    mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(["annotate", "-Z", str(sheet), "-D", tmp, "-d", "kofam", "--dry-run"])
+            read.assert_called_once_with(str(sheet))
+            self.assertEqual(run.call_args.args[1]["genome_id"], "from_sheet")
 
     def test_annotate_defaults_to_downloaded_databases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -973,6 +988,15 @@ class TestNewCliFeatures(unittest.TestCase):
         self.assertTrue(exp.call_args.kwargs["include_alternatives"])
         self.assertEqual(exp.call_args.kwargs["genomes"], ["mag1"])
         self.assertEqual(exp.call_args.kwargs["anvio_gene_map"], "anvio-ids.tsv")
+
+    def test_download_retries_incomplete_eggnog_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eggnog = Path(tmp) / "eggnog"
+            eggnog.mkdir()
+            (eggnog / ".download_complete").touch()
+            with mock.patch.object(cli, "run_workflow", return_value=0) as run:
+                cli.main(["download", "-D", tmp, "-d", "eggnog", "-n"])
+            self.assertIn("download_eggnog", run.call_args.kwargs["extra_args"])
 
     def test_download_forces_mmseqs_refresh_only_for_an_invalid_completed_install(self):
         with tempfile.TemporaryDirectory() as tmp:

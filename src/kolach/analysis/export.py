@@ -14,7 +14,6 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 import hashlib
-import json
 import math
 from pathlib import Path
 import re
@@ -22,8 +21,8 @@ from tempfile import TemporaryDirectory
 from typing import Iterable
 
 from kolach.run.genomes import COMPRESSED_SUFFIXES, GENE_ID_SEPARATOR, genome_name
-from kolach.run.layout import ANNOTATIONS, GENES_DIR, annotation_directory, read_path
-from kolach.run.manifest import RUN_MANIFEST
+from kolach.run.layout import GENES_DIR, annotation_directory, read_path
+from kolach.run.directory import RunDirectory
 from kolach.utils.tables import open_text, read_table, write_records
 
 EXPORT_FORMATS = ("gff3", "genbank", "anvio", "kegg-mapper", "fasta")
@@ -187,23 +186,17 @@ def _resolve_annotation_table(
     if annotation_dir is None:
         raise ValueError("Supply either annotation_dir or annotation_table")
     run_dir = Path(annotation_dir).expanduser().resolve()
-    table_path = read_path(run_dir, ANNOTATIONS)
+    table_path = RunDirectory(run_dir).annotations
     if not table_path.is_file():
-        flat = run_dir / ANNOTATIONS
-        if flat.is_file():
-            table_path = flat
-        else:
-            raise FileNotFoundError(f"Annotation table not found in {run_dir}: expected {table_path}")
+        raise FileNotFoundError(f"Annotation table not found in {run_dir}: expected {table_path}")
     return table_path, run_dir
 
 
 def _run_genome_names(run_dir: Path) -> list[str]:
     """The single-genome run's names (--genome-id and the FASTA name) from its manifest."""
     try:
-        manifest = json.loads((run_dir / RUN_MANIFEST).read_text(encoding="utf-8"))
+        manifest = RunDirectory(run_dir).manifest
     except (OSError, ValueError):
-        return []
-    if not isinstance(manifest, dict):
         return []
     settings = manifest.get("settings") if isinstance(manifest.get("settings"), dict) else {}
     names = [settings.get("genome_id")]
@@ -335,13 +328,17 @@ def _discover_gene_files(
                 )
         return result
 
+    run = RunDirectory(run_dir)
+    if run.manifest.get("input_type") == "protein":
+        raise FileNotFoundError(f"No predicted {kind_label} for a protein-input run; supply explicit paths.")
+
     genes_dir = run_dir / GENES_DIR
     if is_multi and known_genomes:
         found: list[tuple[Path, str | None]] = []
         missing: list[str] = []
         for g in known_genomes:
             candidate = genes_dir / f"{g}{suffix}"
-            if candidate.is_file():
+            if run.current_prediction(candidate):
                 found.append((candidate, g))
             else:
                 missing.append(g)
@@ -353,14 +350,14 @@ def _discover_gene_files(
         return found
 
     single = read_path(run_dir, single_logical_name)
-    if single.is_file():
+    if run.current_prediction(single):
         owner = known_genomes[0] if len(known_genomes) == 1 else None
         return [(single, owner)]
 
     if genes_dir.is_dir():
         candidates = sorted(
             p for p in genes_dir.iterdir()
-            if p.is_file() and not p.name.startswith(".") and p.name.endswith(suffix)
+            if not p.name.startswith(".") and p.name.endswith(suffix) and run.current_prediction(p)
         )
         if candidates:
             if len(candidates) == 1 and not is_multi:

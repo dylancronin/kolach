@@ -32,11 +32,16 @@ from collections import Counter
 import csv
 from dataclasses import dataclass
 import gzip
+import inspect
 from pathlib import Path
 import re
 from typing import Callable, Iterable, Optional
 
 import polars as pl
+
+# Polars 1.43 inverted and renamed the option. Preserve literal empty fields.
+_EMPTY_FIELDS = ({"empty_string_is_null": False} if "empty_string_is_null" in inspect.signature(pl.read_csv).parameters
+                 else {"missing_utf8_is_empty_string": True})
 
 
 @dataclass(frozen=True)
@@ -96,7 +101,7 @@ def parse_table(path, shape: TableShape, *, columns: Optional[Iterable[str]] = N
     if shape.blank_lines or _is_gzip(path) or _csv_records_needed(path, sep):
         return _parse_with_csv(path, positions, selected, sep, encoding)
     frame = pl.read_csv(path, separator=sep, has_header=True, columns=sorted(positions), infer_schema=False,
-                        quote_char=None, missing_utf8_is_empty_string=True, encoding="utf8")
+                        quote_char=None, encoding="utf8", **_EMPTY_FIELDS)
     if frame.height != shape.records:  # not expected; the csv module's records are the reference
         return _parse_with_csv(path, positions, selected, sep, encoding)
     # polars returns the selected columns in file order.

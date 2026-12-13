@@ -50,3 +50,9 @@ jobs:
             --output-file "$RUNNER_TEMP/kolach_annotations.tsv"
           test -s "$RUNNER_TEMP/kolach_annotations.tsv"
           test -s "$RUNNER_TEMP/kolach_evidence.tsv"
+      - name: Verify installed wheel outside the checkout
+        run: |
+          python -m pip wheel --no-deps -w "$RUNNER_TEMP/wheels" .
+          python -m pip install --no-deps --target "$RUNNER_TEMP/installed" "$RUNNER_TEMP"/wheels/kolach-*.whl
+          cd "$RUNNER_TEMP"
+          python -I "$GITHUB_WORKSPACE/scripts/check_wheel.py" "$RUNNER_TEMP/installed"

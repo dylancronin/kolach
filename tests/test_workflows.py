@@ -26,13 +26,15 @@ class TestWorkflowDryRun(unittest.TestCase):
         (self.db / "kofam" / "ko_list").write_text("")
         (self.db / "eggnog").mkdir()
         (self.db / "eggnog" / ".download_complete").write_text("")
+        for name in ("eggnog.db", "eggnog.taxa.db", "eggnog_proteins.dmnd"):
+            (self.db / "eggnog" / name).write_text("fixture")
         self.fasta = self.dir / "proteins.faa"
         self.fasta.write_text(">g1\nMK\n")
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def dry_run(self, snakefile, config, extra=(), extra_env=None):
+    def dry_run(self, snakefile, config, extra=(), extra_env=None, targets=()):
         config_path = self.dir / "config.json"
         config_path.write_text(json.dumps(config))
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))
@@ -40,7 +42,7 @@ class TestWorkflowDryRun(unittest.TestCase):
         env.update(extra_env or {})
         cores = ["--local-cores", "1"] if extra else ["--cores", "1"]
         result = subprocess.run(
-            ["snakemake", "-n", "-s", str(WORKFLOWS / snakefile), *cores, *extra,
+            ["snakemake", "-n", *targets, "-s", str(WORKFLOWS / snakefile), *cores, *extra,
              "--configfile", str(config_path), "--directory", str(self.dir)],
             capture_output=True, text=True, env=env,
         )
@@ -57,6 +59,24 @@ class TestWorkflowDryRun(unittest.TestCase):
         for rule in ("annotate_kofam", "annotate_eggnog", "annotate_deepkoala",
                      "integrate_annotations", "annotate_pathways"):
             self.assertIn(rule, out)
+
+    def test_eggnog_index_change_reruns_with_unchanged_marker(self):
+        out = self.dir / "out"
+        table = out / "tools/eggnog/annotations.tsv"
+        table.parent.mkdir(parents=True)
+        table.write_text("previous result")
+        config = {"database_dir": str(self.db), "protein_fasta": str(self.fasta),
+                  "output_dir": str(out), "databases": ["eggnog"], "keep_tool_outputs": True}
+        index = self.db / "eggnog/eggnog_proteins.dmnd"
+        for path in [self.fasta, *(self.db / "eggnog").iterdir()]:
+            os.utime(path, (1, 1))
+        os.utime(table, (2, 2))
+        before = self.dry_run("annotate.smk", config, targets=[str(table)])
+        self.assertNotIn("rule annotate_eggnog:", before)
+        index.write_text("replacement index")
+        after = self.dry_run("annotate.smk", config, targets=[str(table)])
+        self.assertIn("rule annotate_eggnog:", after)
+        self.assertIn(str(index), after)
 
     def test_annotate_kofam_only(self):
         out = self.dry_run("annotate.smk", {
@@ -448,6 +468,7 @@ class TestWorkflowDryRun(unittest.TestCase):
             "output_dir": str(self.dir / "out_bad"), "databases": ["kofam"], "add_genome_plot": True,
         }))
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))
+        env["XDG_CACHE_HOME"] = str(self.dir / "cache")
         result = subprocess.run(
             ["snakemake", "-n", "-s", str(WORKFLOWS / "annotate.smk"), "--cores", "1",
              "--configfile", str(config_path), "--directory", str(self.dir)],
@@ -464,6 +485,7 @@ class TestWorkflowDryRun(unittest.TestCase):
             "output_dir": str(self.dir / "out"), "databases": ["kofam"], "add_specialisations": True,
         }))
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))
+        env["XDG_CACHE_HOME"] = str(self.dir / "cache")
         result = subprocess.run(
             ["snakemake", "-n", "-s", str(WORKFLOWS / "annotate.smk"), "--cores", "1",
              "--configfile", str(config_path), "--directory", str(self.dir)],

@@ -214,6 +214,20 @@ class TestDownloadEggnogMmseqs(unittest.TestCase):
         self.assertNotIn("rule download_eggnog:", output)
         self.assertIn("rule download_eggnog_mmseqs:", output)
 
+    def test_success_without_eggnog_assets_does_not_mark_download_complete(self):
+        db = self.root / "db_incomplete"
+        fake = self.root / "download_eggnog_data.py"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        marker = db / "eggnog" / ".download_complete"
+        result = self._run_download_smk(
+            {"database_dir": str(db), "databases": ["eggnog"]}, dry_run=False,
+            extra_env={"PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}"}, targets=[str(marker)],
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Incomplete eggNOG database", result.stdout + result.stderr)
+        self.assertFalse(marker.exists())
+
     def test_download_eggnog_mmseqs_passes_flags_and_verifies_files(self):
         db = self.root / "db_exec"
         eggnog_dir = db / "eggnog"
