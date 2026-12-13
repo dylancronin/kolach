@@ -159,7 +159,7 @@ Examples:
   # Test KO and KEGG module enrichment using metadata groups
   kolach compare -d kolach_out -z metadata.tsv -l habitat -f ko module -o compare_out
 
-  # Test KEGG pathway enrichment using an anvi'o-style groups TSV
+  # Test KEGG pathway enrichment using a groups TSV
   kolach compare -d kolach_out -g groups.tsv -f pathway -D /path/to/kolach-db -o compare_out
 """
 
@@ -226,7 +226,7 @@ def _add_integration_options(parser, heuristic_note=""):
         "-u", "--eggnog-filter-multi",
         choices=["disambiguate", "none"],
         default="disambiguate",
-        help="eggNOG multi-KO filtering strategy: disambiguate against other tools (default) or none.",
+        help="Resolve multiple eggNOG KOs using supporting calls (default) or keep all candidates.",
     )
     group.add_argument(
         "-c", "--conflict-strategy",
@@ -536,7 +536,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     annotate_outputs.add_argument(
         "-S", "--add-specialisations", action="store_true",
-        help="Predict genome-level pathways, KEGG modules, and AnnoGuild guilds. Also runs dbCAN (CAZy substrates) "
+        help="Score EMERGE pathways and KEGG modules and assign metabolic guilds per genome. Also runs dbCAN (CAZy substrates) "
         "and GraftM (marker refinement); needs `kolach download --databases dbcan graftm`.")
     annotate_outputs.add_argument(
         "-U", "--include-signature", action="store_true",
@@ -681,7 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
     # directory, e.g. with other thresholds. It needs no databases.
     specialise_parser = subparsers.add_parser(
         "specialise",
-        help="Re-evaluate pathways, KEGG modules, and AnnoGuild specialisations from a completed annotation run.",
+        help="Re-evaluate EMERGE pathways, KEGG modules, and metabolic specialisations from a completed run.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     spec_io = specialise_parser.add_argument_group("Inputs & outputs")
@@ -802,12 +802,11 @@ def build_parser() -> argparse.ArgumentParser:
     # ------------------------------------------------------
     # Compare subcommand
     # ------------------------------------------------------
-    # Functional enrichment across groups of genomes (anvi'o's
-    # anvi-compute-functional-enrichment-across-genomes). No Snakemake.
+    # Functional enrichment across genome groups runs without Snakemake.
     compare_parser = subparsers.add_parser(
         "compare",
         help="Test which KOs, KEGG pathways, KEGG modules, CAZy families, CAZy substrates, or specialisation "
-             "pathways are enriched in groups of genomes (anvi'o functional enrichment).",
+             "pathways are enriched in groups of genomes.",
         epilog=COMPARE_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -829,7 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_groups_arg = compare_parser.add_argument_group("Groups")
     compare_groups_arg.add_argument(
         "-g", "--groups", default=None,
-        help="TSV with a header: 'item' (anvi'o groups-txt) or 'genome', and 'group' "
+        help="TSV with a header: 'item' or 'genome', and 'group' "
              "(alternative to --metadata with --group-column).")
     compare_groups_arg.add_argument(
         "-z", "--metadata", default=None,
