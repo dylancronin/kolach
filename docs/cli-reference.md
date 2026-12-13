@@ -235,7 +235,7 @@ kolach integrate [-h] [-p PROTEIN_FASTA] [-k KOFAM_TABLE] [-K DEEPKOALA_TABLE] [
 | `-k`, `--kofam-table` | `str` | — | Path to KOfam annotations TSV. |
 | `-K`, `--deepkoala-table` | `str` | — | Path to DeepKOALA annotations TSV. |
 | `-g`, `--eggnog-table` | `str` | — | Path to eggNOG annotations TSV. |
-| `-d`, `--dbcan-table` | `DBCAN_TABLE` | — | Normalized dbcan_overview.tsv (supplementary evidence, not a KO voter). |
+| `-d`, `--dbcan-table` | `DBCAN_TABLE` | — | Normalized dbCAN overview TSV for supplementary CAZyme evidence. |
 | `-D`, `--database-dir` | `str` | — | Path to database directory to load KO definitions from ko_list (defaults to $KOLACH_DB if set). |
 
 ### Outputs
@@ -413,7 +413,7 @@ kolach compare [-h] [-d ANNOTATION_DIR] [-a ANNOTATION_TABLE] [-c GENOME_COLUMN]
 
 | Flag | Type / Choices | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `-g`, `--groups` | `GROUPS` | — | TSV with a header: 'item' or 'genome', and 'group' (alternative to --metadata with --group-column). |
+| `-g`, `--groups` | `GROUPS` | — | TSV with genome names in the first column and a separate 'group' column (alternative to --metadata with --group-column). |
 | `-z`, `--metadata` | `METADATA` | — | Per-genome metadata TSV; use with --group-column as an alternative to --groups. |
 | `-l`, `--group-column` | `GROUP_COLUMN` | — | Column in --metadata naming each genome's group (alternative to --groups). |
 | `-u`, `--include-ungrouped` | flag | `False` | Compare genomes missing from --groups as a group named 'UNGROUPED' (default: exclude them). |

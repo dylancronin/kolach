@@ -32,13 +32,13 @@ environment and must be installed separately when using pip alone. No separate
 dbCAN environment or PATH adjustment is needed.
 
 ```sh
-kolach download --databases dbcan --database-dir kolach-db
+kolach download --databases kofam dbcan --database-dir kolach-db
 kolach annotate --databases kofam dbcan --protein-fasta proteins.faa \
-  --database-dir kolach-db --output-dir results --threads 4
+  --database-dir kolach-db --output-dir results --threads 4 --keep-tool-outputs
 ```
 
 `--databases dbcan` alone also works: all input genes remain in the integrated
-table, with empty KO calls. Existing defaults remain KOfam-only. Searches use
+table, with empty KO calls. If you omit `--databases`, Kolach uses the available annotation databases. Searches use
 the upstream default E-values (DIAMOND `1e-102`, HMMs `1e-15`) and HMM coverage
 (`0.35`). Only positive thread allocations are accepted. The downloader writes
 its success marker after validating the HMM, DIAMOND, and mapping files. The
@@ -58,9 +58,12 @@ modified during validation.
 
 | Output | Contents |
 |---|---|
-| `dbcan_overview.tsv` | Overview-style summary, one row per input protein in FASTA order |
-| `kolach_annotations.tsv` | Existing KO fields followed by optional dbCAN summary columns |
-| `kolach_evidence.tsv` | KO evidence plus every dbCAN domain/alignment |
+| `tools/dbcan/overview.tsv` (with `--keep-tool-outputs`) | Overview-style summary, one row per input protein in FASTA order |
+| `annotations/kolach_annotations.tsv` | Existing KO fields followed by optional dbCAN summary columns |
+| `annotations/kolach_evidence.tsv` | KO evidence plus every dbCAN domain/alignment |
+
+For multiple genomes, each overview is at `tools/dbcan/<genome>/overview.tsv`.
+The raw file paths below are relative to the directory containing the overview.
 
 Successful default runs remove temporary dbCAN search files and intermediate
 evidence after integration. They leave no dbCAN raw-output directory or separate
@@ -123,8 +126,8 @@ Import a normalized summary alongside existing KO search tables:
 
 ```sh
 kolach integrate --protein-fasta proteins.faa \
-  --kofam-table results/kofam_annotations.tsv \
-  --dbcan-table results/dbcan_overview.tsv --output-file combined.tsv
+  --kofam-table results/tools/kofam/annotations.tsv \
+  --dbcan-table results/tools/dbcan/overview.tsv --output-file combined.tsv
 ```
 
 Standalone integration of an overview adds summary columns only. Domain evidence

@@ -68,8 +68,9 @@ module uses that module's Boolean call. Use `--write-matrices` for a wide
 Boolean matrix alongside the long-form report.
 
 Standalone `specialise` reuses the cache path, `--include-signature` and
-`--write-matrices` recorded in the source annotation directory. It stops if
-the recorded cache is gone and warns if its SHA-256 digest has changed. Use
+`--write-matrices` recorded in the source annotation directory. If the recorded cache is missing,
+Kolach checks `KOLACH_DB` and stops if it cannot locate a replacement.
+It warns if the recorded file's SHA-256 digest has changed. Use
 `--database-dir` to select a different cache or add module reporting to an
 older run. The report records the cache path and digest in
 `kolach_specialisation_metadata.json`.
@@ -255,8 +256,9 @@ norC (`K02305`).
 `kolach_graftm_markers.tsv` has one row per gated protein and package:
 `gene_id, package, gate_ko, gate_source (accepted|alternative), placement,
 marker, feature, status (refined|excluded|unresolved|superseded|not_placed),
-unresolved_reason`. GraftM's logs are kept in `kolach_graftm_markers.tsv.log`,
-also when placement fails.
+unresolved_reason`. Use `--keep-tool-outputs` to retain GraftM logs in
+`metabolism/kolach_graftm_markers.tsv.log` for one genome or
+`tools/graftm/<genome>.tsv.log` for multiple genomes.
 The assessment report counts each status per genome (rows, i.e. protein and
 package pairs).
 
@@ -328,9 +330,9 @@ Kolach assigns the first applicable primary label in this order.
    excluding a supported dissimilatory methanotrophy pathway.
 2. Methanotroph: dissimilatory methanotrophy plus the monooxygenase check.
 3. Homoacetogen: Wood–Ljungdahl acetogen pathway.
-4. Generalist: three CAZy substrate calls and three degradation calls.
+4. Generalist: at least three CAZy polymer groups and three degradation calls.
 5. Fermenter: two fermentation pathway calls.
-6. Macromolecule degrader: any CAZy substrate call.
+6. Macromolecule degrader: at least one CAZy polymer group.
 7. Monomer degrader: any degradation call.
 8. Otherwise an empty primary cell.
 
@@ -365,7 +367,7 @@ in the assessment report.
 | `kolach_cazy_substrates.tsv` | Every evaluated substrate per genome, with matched pairs and genes |
 | `kolach_kegg_modules.tsv` | One row per genome and assessed module, with the call, coverage, required step count, and feature evidence |
 | `kolach_kegg_module_matrix.tsv` | One Boolean column per assessed module, available with `--write-matrices` |
-| `kolach_graftm_markers.tsv` (+ `.log`) | GraftM outcome per gated protein and package; GraftM logs |
+| `kolach_graftm_markers.tsv` | GraftM outcome per gated protein and package |
 | `kolach_specialisation_metadata.json` | Rule versions, GraftM bundle manifest, thresholds, policies and SHA-256 hashes of inputs and rules |
 
 Boolean values are `True` and `False`. Missing primary and sulfur labels are

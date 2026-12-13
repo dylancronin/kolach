@@ -10,7 +10,7 @@
 
 ## Extended capabilities
 
-- **CAZyme annotation (`--databases dbcan`)**: Runs dbCAN 5.2.9 family/subfamily HMM searches and CAZy DIAMOND searches, appends supplementary columns to the gene table, retains domain-level evidence in `kolach_evidence.tsv`, and summarizes hits in `dbcan_overview.tsv`. See [dbCAN / CAZy annotation](dbcan.md).
+- **CAZyme annotation (`--databases dbcan`)**: Runs dbCAN 5.2.9 family/subfamily HMM searches and CAZy DIAMOND searches, appends supplementary columns to the gene table, retains domain-level evidence in `kolach_evidence.tsv`, and saves a single-genome summary in `tools/dbcan/overview.tsv` with `--keep-tool-outputs`. See [dbCAN / CAZy annotation](dbcan.md).
 - **Metabolic specialisation (`--add-specialisations`)** scores EMERGE pathways, evaluates KEGG module completeness, identifies CAZy substrates and assigns metabolic guild labels per genome. GraftM refines shared KOs such as `pmoA`/`amoA`. See [Metabolic specialisation](specialisation.md) and [KEGG module verification](kegg-module-verification.md).
 - **Interactive HTML reports**: Self-contained, offline KEGG pathway / module / EMERGE / CAZy viewer (`kolach report` / `--add-report`) and circular genome plot (`kolach plot-genome` / `--add-genome-plot`).
 - **Multi-genome runs & Slurm execution**: Annotate single or multiple genomes independently (from protein FASTAs, nucleotide genomes via `pyrodigal`, or a `--genome-sheet` TSV), locally or distributed across Slurm (`--executor slurm`).

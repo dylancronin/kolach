@@ -9,8 +9,7 @@ overview maps) is coloured by the genome's best status over the box's KOs:
 - ``alternative``: no accepted call, but some gene lists one in ``alternative_kos``;
 - ``absent``: neither (kept apart when a tool reported a below-threshold hit).
 
-This is the same "any KO of the entry" rule KEGG Mapper and anvi'o's
-`anvi-draw-kegg-pathways` use to colour a box. Per-gene evidence from
+Per-gene evidence from
 `kolach_evidence.tsv` and KEGG module completeness from
 `kolach_kegg_modules.tsv` (with its thresholds) are embedded for drill-down.
 
@@ -471,7 +470,7 @@ def emerge_pathway_data(input_dir: Path, use: bool, metadata: dict, genome_names
 def cazy_data(input_dir: Path, use: bool, annotations: list, genome_of: dict, genome_names: list):
     """dbCAN CAZyme genes and genome-level CAZy substrate calls, or None without dbCAN columns.
 
-    Substrates are called here with kolach's own rules (`metabolism.cazy`: DRAM2
+    Substrates are called here with the bundled rules (`metabolism.cazy`:
     family;EC pairs, the same calls `--add-specialisations` makes), so runs
     without the specialisation step get them too. A run's
     `kolach_cazy_substrates.tsv` is compared with them; `stale` counts the

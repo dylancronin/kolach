@@ -196,7 +196,7 @@ kolach specialise \
 
 Key options:
 
-- `-a/--annotation-dir`: Finished `annotate` output directory (reads `annotations/kolach_annotations.tsv` and, when present, `metabolism/kolach_graftm_markers.tsv`).
+- `-a/--annotation-dir`: Finished `annotate` output directory (reads `annotations/kolach_annotations.tsv` and `metabolism/kolach_graftm_markers.tsv`).
 - `-o/--output-dir`: Destination directory (must differ from `--annotation-dir` so original reports remain intact).
 - `-r/--reaction-threshold` / `-k/--ko-threshold`: Minimum fraction of a route's reactions present (default `0.7`) and minimum KO coverage (default `0.6`).
 - `-R/--reactions-file` / `-P/--pathways-file`: Custom reaction and EMERGE pathway TSVs.
@@ -229,7 +229,7 @@ Inputs:
 - `-d/--annotation-dir` (or explicit `-a/--annotation-table`, `-m/--metabolic-pathways-table`, `-M/--modules-table`, `-C/--cazy-substrates-table`): pointing `-d/--annotation-dir` at a `kolach annotate` output directory auto-discovers `annotations/kolach_annotations.tsv`, `metabolism/kolach_metabolic_pathways.tsv`, `metabolism/kolach_kegg_modules.tsv`, and `metabolism/kolach_cazy_substrates.tsv` (explicit table flags override).
 - `-c/--genome-column` (a column of the annotation table; default `genome`, which a multi-genome `annotate` run embeds automatically) assigns genes to genomes.
 - Group definitions — supply either `-g/--groups` OR `-z/--metadata` with `-l/--group-column` (not both):
-  - `-g/--groups`: a TSV with a header row, genome names in the first column (`item` or `genome`), and a `group` column.
+  - `-g/--groups`: a TSV with a header row, genome names in the first column (for example, `item` or `genome`), and a separate `group` column.
   - `-z/--metadata` + `-l/--group-column`: read genome group labels directly from a named column of a per-genome metadata TSV.
   - At least two groups are required. Kolach excludes ungrouped genomes from group counts by default. Features found only in excluded genomes still contribute to q-value estimation with score `0` and p-value `1`. Use `-u/--include-ungrouped` to include those genomes in a group named `UNGROUPED`.
 - `-f/--features` (default `ko`):

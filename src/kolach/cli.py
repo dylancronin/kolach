@@ -611,7 +611,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     integrate_inputs.add_argument(
         "-d", "--dbcan-table", default=None,
-        help="Normalized dbcan_overview.tsv (supplementary evidence, not a KO voter).",
+        help="Normalized dbCAN overview TSV for supplementary CAZyme evidence.",
     )
     integrate_inputs.add_argument(
         "-D", "--database-dir",
@@ -828,7 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_groups_arg = compare_parser.add_argument_group("Groups")
     compare_groups_arg.add_argument(
         "-g", "--groups", default=None,
-        help="TSV with a header: 'item' or 'genome', and 'group' "
+        help="TSV with genome names in the first column and a separate 'group' column "
              "(alternative to --metadata with --group-column).")
     compare_groups_arg.add_argument(
         "-z", "--metadata", default=None,
